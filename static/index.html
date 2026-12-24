@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SupportPilot</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; margin: .5rem 0; }
+  input[type=text], input[type=file] { flex: 1; min-width: 0; }
+  input, button { font: inherit; padding: .35rem .6rem; }
+  .message { margin: 1rem 0; overflow-wrap: anywhere; }
+  .question { font-weight: 600; }
+  .answer { white-space: pre-wrap; }
+  .sources { font-size: .875rem; opacity: .8; padding-left: 1.25rem; list-style: none; }
+  .error { color: #c0392b; }
+</style>
+</head>
+<body>
+<h1>SupportPilot</h1>
+
+<form id="upload">
+  <input type="file" id="file" accept=".pdf,.md,.markdown" aria-label="Document" required>
+  <button>Upload</button>
+</form>
+<div id="status" role="status"></div>
+
+<div id="log" aria-live="polite"></div>
+<form id="chat">
+  <input type="text" id="question" maxlength="2000" autocomplete="off"
+         placeholder="Ask in English or Hinglish" aria-label="Question" required>
+  <button>Ask</button>
+</form>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// Model and document text only ever goes through textContent.
+function add(parent, tag, text, className) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  if (className) element.className = className;
+  parent.append(element);
+  return element;
+}
+
+async function send(url, options) {
+  const response = await fetch(url, options).catch(() => {
+    throw new Error("Could not reach the server.");
+  });
+  const body = await response.json().catch(() => ({}));
+  const fallback = response.status === 413
+    ? "The file is larger than 10 MB." : `Request failed (${response.status}).`;
+  if (!response.ok) throw new Error(body.detail || fallback);
+  return body;
+}
+
+function onSubmit(form, handler) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await handler(); } finally { button.disabled = false; }
+  });
+}
+
+onSubmit($("upload"), async () => {
+  const data = new FormData();
+  data.append("file", $("file").files[0]);
+  $("status").className = "";
+  $("status").textContent = "Uploading and indexing...";
+  try {
+    const result = await send("/api/documents", { method: "POST", body: data });
+    $("status").textContent = `Indexed ${result.name} (${result.chunks} chunks).`;
+    $("upload").reset();
+  } catch (error) {
+    $("status").className = "error";
+    $("status").textContent = error.message;
+  }
+});
+
+onSubmit($("chat"), async () => {
+  const question = $("question").value.trim();
+  if (!question) return;
+  const message = add($("log"), "div", "", "message");
+  add(message, "div", question, "question");
+  const reply = add(message, "div", "Thinking...", "answer");
+  $("question").value = "";
+  try {
+    const result = await send("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    reply.textContent = result.answer;
+    if (result.sources.length) {
+      const list = add(message, "ul", "", "sources");
+      for (const source of result.sources) {
+        const where = [source.document, source.page && `page ${source.page}`, source.heading]
+          .filter(Boolean).join(", ");
+        const item = add(list, "li", "");
+        add(item, "strong", `[${source.n}] ${where}`);
+        add(item, "div", source.snippet);
+      }
+    }
+  } catch (error) {
+    reply.classList.add("error");
+    reply.textContent = error.message;
+    $("question").value = question;
+  }
+  message.scrollIntoView({ block: "nearest" });
+});
+</script>
+</body>
+</html>

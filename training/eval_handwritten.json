@@ -1,0 +1,43 @@
+{
+ "passages": [
+  {"heading": "Your Account > Forgot password", "text": "Click \"Forgot password\" on the sign-in page and enter your registered email. We send a reset link that expires in 30 minutes."},
+  {"heading": "Your Account > Changing your address", "text": "Saved addresses can be edited under Account, then Addresses. The address of an order that has already shipped cannot be changed."},
+  {"heading": "Your Account > Deleting your account", "text": "Email privacy@example.com from your registered email to delete your account. Deletion completes within 30 days."},
+  {"heading": "Your Account > Contacting support", "text": "Our support team is available Monday to Saturday, 9 am to 7 pm IST, by chat or at support@example.com."},
+  {"heading": "Returns and Refunds > Return window", "text": "You can return most items within 30 days of delivery. The item must be unused and in its original packaging with all tags attached."},
+  {"heading": "Returns and Refunds > Refund timing", "text": "Once our warehouse receives the returned item, we process the refund within 5 to 7 business days. The money goes back to the original payment method. UPI refunds usually arrive faster than card refunds."},
+  {"heading": "Returns and Refunds > Non-returnable items", "text": "Innerwear, personalised products, gift cards and opened software cannot be returned or refunded."},
+  {"heading": "Returns and Refunds > Damaged or wrong item", "text": "If you receive a damaged or wrong item, report it within 48 hours of delivery with photos. We arrange a free replacement or a full refund."},
+  {"heading": "Shipping and Orders > Delivery time", "text": "Standard delivery takes 3 to 5 business days in metro cities and 6 to 9 business days elsewhere in India."},
+  {"heading": "Shipping and Orders > Delivery charges", "text": "Delivery is free on orders above Rs 499. Orders below Rs 499 pay a delivery fee of Rs 49."},
+  {"heading": "Shipping and Orders > Cash on delivery", "text": "Cash on delivery (COD) is available on orders up to Rs 10,000. A COD handling fee of Rs 30 applies."},
+  {"heading": "Shipping and Orders > Order tracking", "text": "After dispatch we send a tracking link by SMS and email. You can also track the order from the My Orders page."},
+  {"heading": "Shipping and Orders > Cancelling an order", "text": "You can cancel an order for free any time before it is shipped. After dispatch it cannot be cancelled, but you can refuse the delivery."},
+  {"heading": "Shipping and Orders > International shipping", "text": "We currently ship only within India."},
+  {"heading": null, "text": "Warranty Policy\nElectronics carry a one year manufacturer warranty from the date of\ndelivery. Keep the invoice to claim it."},
+  {"heading": null, "text": "What the warranty does not cover\nPhysical damage, water damage and repairs by\nunauthorised service centres are not covered."}
+ ],
+ "queries": [
+  {"q": "Refund kitne din mein aayega?", "lang": "hi", "gold": 5},
+  {"q": "Order cancel kaise karu?", "lang": "hi", "gold": 12},
+  {"q": "Delivery charge kitna lagta hai?", "lang": "hi", "gold": 9},
+  {"q": "Mera password bhool gaya, kya karu?", "lang": "hi", "gold": 0},
+  {"q": "Kya cash on delivery milta hai?", "lang": "hi", "gold": 10},
+  {"q": "Saman toota hua aaya hai, ab kya karna hoga?", "lang": "hi", "gold": 7},
+  {"q": "Kya aap India ke bahar bhi bhejte ho?", "lang": "hi", "gold": 13},
+  {"q": "Paani se kharab hua phone warranty mein cover hoga?", "lang": "hi", "gold": 15},
+  {"q": "How many days do I have to return a product?", "lang": "en", "gold": 4},
+  {"q": "When is your support team available?", "lang": "en", "gold": 3},
+  {"q": "How long is the warranty on electronics?", "lang": "en", "gold": 14}
+ ],
+ "unanswerable": [
+  "What is the capital of France?",
+  "Mujhe biryani banane ki recipe batao",
+  "Who won the cricket world cup in 2011?",
+  "Aaj mausam kaisa rahega?",
+  "Kya EMI pe saman le sakte hain?",
+  "Do you offer gift wrapping?",
+  "Aapka store Pune mein kahan hai?",
+  "Can I pay with cryptocurrency?"
+ ]
+}

@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-multipart
+psycopg[binary]
+pgvector
+sentence-transformers
+pypdf
+google-genai
+python-dotenv
+pytest
+httpx
+httpx2
