@@ -9,12 +9,13 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from app.config import get_settings
-from app.limits import LimitExceeded, reserve_gemini_call
+from app.limits import HOUR_LIMIT, LimitExceeded, reserve_gemini_call
 
 log = logging.getLogger(__name__)
 
 RETRY_CODES = {500, 502, 503, 504}
 RETRY_DELAY_SECONDS = 1.0
+QUOTA_RETRY_SECONDS = 60
 
 
 class Draft(BaseModel):
@@ -91,6 +92,9 @@ class GeminiLLM:
                 ),
             )
         except errors.APIError as e:
+            if e.code == 429:  # the key's own quota, which may be below our caps
+                log.warning("Gemini refused the request: quota used up")
+                raise LimitExceeded(HOUR_LIMIT, QUOTA_RETRY_SECONDS) from e
             raise LLMError(f"Gemini request failed ({e.code} {e.status}).", retry=e.code in RETRY_CODES) from e
         except (httpx.HTTPError, httpx2.HTTPError) as e:
             # Not after a timeout: that would double an already long wait.

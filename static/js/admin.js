@@ -1,4 +1,5 @@
 import { $, el, api, countdown } from "./common.js";
+import { postWithProof, prepare } from "./pow.js";
 
 const VIEWS = ["loading", "disabled", "login", "panel"];
 const LOGIN_NOTE = $("login-note").textContent;
@@ -64,6 +65,8 @@ $("loading-retry").addEventListener("click", () => {
 
 // --- Log in and out ---
 
+$("password").addEventListener("input", () => prepare("login"));
+
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("login-button");
@@ -74,7 +77,7 @@ $("login").addEventListener("submit", async (event) => {
   button.disabled = true;
   button.textContent = "Logging in…";
   try {
-    const result = await api("/api/admin/login", { method: "POST", json: { password: $("password").value } });
+    const result = await postWithProof("login", "/api/admin/login", { password: $("password").value });
     csrf = result.csrf_token;
     $("password").value = "";
     button.textContent = "Log in";

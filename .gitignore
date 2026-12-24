@@ -3,6 +3,12 @@
 .pgdata*/
 __pycache__/
 .pytest_cache/
-models/
+/models/
 data/
 .DS_Store
+.claude/skills/
+.claude/hooks/
+.claude/settings.local.json
+design/gemini/
+design/*.blend1
+design/*.blend

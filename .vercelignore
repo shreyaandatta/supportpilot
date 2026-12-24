@@ -1,0 +1,14 @@
+# For "vercel deploy" from this folder. Deployments from GitHub only see committed files.
+.env
+.env.*
+.venv
+.pgdata*
+.pytest_cache
+__pycache__
+.DS_Store
+.claude
+/data
+/models
+/docs
+/video
+/design

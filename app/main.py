@@ -6,7 +6,6 @@ import re
 import unicodedata
 from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
-from threading import Lock
 from typing import Annotated
 from uuid import UUID
 
@@ -17,23 +16,27 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from psycopg_pool import PoolTimeout
 from starlette.datastructures import UploadFile
 
-from app import auth, chat
+from app import auth, chat, proof, setup
 from app.config import ROOT, get_settings
 from app.db import (
     DocumentLimitError,
     connect,
     delete_document,
+    ensure_schema,
     get_pool,
-    init_schema,
+    lease,
     list_documents,
     session,
     store_document,
 )
+from app.embeddings import get_embedder
 from app.ingest import IngestError, file_extension, ingest
-from app.limits import LimitExceeded, take, visitor_id
+from app.limits import LimitExceeded, Visitor, identify, take
 from app.llm import LLMError
+from app.proof import Proof
 from app.security import HEADERS, SecurityMiddleware
 
 log = logging.getLogger(__name__)
@@ -45,8 +48,7 @@ MAX_NAME_CHARS = 200
 MAX_HISTORY_TURNS = 2
 FEEDBACK_PER_MINUTE = 20
 PURGE_SECONDS = 3600
-
-_upload_lock = Lock()  # one at a time: parsing and embedding are heavy
+UPLOAD_LEASE_SECONDS = 300  # as long as a request can last on Vercel
 
 
 async def _purge_regularly() -> None:
@@ -67,7 +69,8 @@ async def lifespan(app: FastAPI):
     if not get_settings().admin_password:
         log.warning("ADMIN_PASSWORD is unset or too short: admin access is off")
     with connect() as conn:
-        init_schema(conn)
+        ensure_schema(conn)
+        setup.warn_if_outdated(conn)
     pool = get_pool()
     purging = asyncio.create_task(_purge_regularly())
     yield
@@ -86,7 +89,7 @@ app = FastAPI(
 app.add_middleware(SecurityMiddleware)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-Visitor = Annotated[str, Depends(visitor_id)]
+CurrentVisitor = Annotated[Visitor, Depends(identify)]
 admin_only = [Depends(auth.require_admin)]
 
 
@@ -112,6 +115,12 @@ def limit_exceeded(request: Request, e: LimitExceeded) -> JSONResponse:
     )
 
 
+@app.exception_handler(proof.PowError)
+def proof_refused(request: Request, e: proof.PowError) -> JSONResponse:
+    return _error(428, str(e))  # only used here: pow.js then tries once more
+
+
+@app.exception_handler(PoolTimeout)
 @app.exception_handler(psycopg.Error)
 def database_failed(request: Request, e: psycopg.Error) -> JSONResponse:
     log.error("Database error", exc_info=e)
@@ -165,6 +174,7 @@ def _clean(text: str) -> str:
 
 class Question(BaseModel):
     question: str
+    pow: Proof | None = None
     # Ids of earlier answers. The text comes from our own log, never from the browser.
     history: list[UUID] = Field(default=[], max_length=MAX_HISTORY_TURNS)
 
@@ -184,23 +194,32 @@ def public_config() -> dict:
         "max_history_turns": MAX_HISTORY_TURNS,
         "questions_per_minute": s.questions_per_minute,
         "questions_per_day": s.questions_per_day,
+        "max_upload_mb": s.max_upload_mb,
     }
 
 
+@app.get("/api/challenge")
+def challenge(purpose: Annotated[proof.Purpose, Query(alias="for")] = "chat") -> dict:
+    if purpose == "chat":
+        get_embedder().warm_up()  # a question is likely to follow
+    return proof.new_challenge(purpose)
+
+
 @app.post("/api/chat")
-def ask_question(body: Question, visitor: Visitor) -> dict:
+def ask_question(body: Question, visitor: CurrentVisitor) -> dict:
     question = _clean(body.question)
     limit = get_settings().max_question_chars
     if not question:
         raise HTTPException(400, "The question is empty.")
     if len(body.question) > limit:
         raise HTTPException(400, f"Please keep the question under {limit} characters.")
+    proof.check("chat", body.pow)
     return chat.ask(question, body.history, visitor)
 
 
 @app.post("/api/feedback", status_code=204)
-def feedback(body: Feedback, visitor: Visitor) -> None:
-    take("feedback", visitor, per_window=FEEDBACK_PER_MINUTE)
+def feedback(body: Feedback, visitor: CurrentVisitor) -> None:
+    take("feedback", visitor.id, per_window=FEEDBACK_PER_MINUTE)
     if not chat.save_feedback(body.answer_id, body.helpful):
         raise HTTPException(404, "That answer was not found.")
 
@@ -210,11 +229,12 @@ def feedback(body: Feedback, visitor: Visitor) -> None:
 
 class Login(BaseModel):
     password: str = Field(max_length=200)
+    pow: Proof | None = None
 
 
 @app.post("/api/admin/login")
-def login(body: Login, request: Request, response: Response, visitor: Visitor) -> dict:
-    return {"csrf_token": auth.login(request, response, visitor, body.password)}
+def login(body: Login, request: Request, response: Response, visitor: CurrentVisitor) -> dict:
+    return {"csrf_token": auth.login(request, response, visitor, body.password, body.pow)}
 
 
 @app.get("/api/admin/session")
@@ -256,16 +276,16 @@ def remove_document(document_id: Annotated[int, Field(ge=1, lt=2**63)]) -> None:
 
 
 def _store(name: str, data: bytes) -> dict:
-    if not _upload_lock.acquire(blocking=False):
-        raise HTTPException(409, "Another upload is still being processed.")
-    try:
-        chunks = ingest(name, data)
-        with session() as conn:
-            document_id = store_document(conn, name, chunks)
-    except (IngestError, DocumentLimitError) as e:
-        raise HTTPException(400, str(e)) from e
-    finally:
-        _upload_lock.release()
+    # One at a time: parsing and embedding are heavy.
+    with lease("upload", UPLOAD_LEASE_SECONDS) as free:
+        if not free:
+            raise HTTPException(409, "Another upload is still being processed.")
+        try:
+            chunks = ingest(name, data)
+            with session() as conn:
+                document_id = store_document(conn, name, chunks)
+        except (IngestError, DocumentLimitError) as e:
+            raise HTTPException(400, str(e)) from e
     return {"id": document_id, "name": name, "chunks": len(chunks)}
 
 

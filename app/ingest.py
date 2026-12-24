@@ -4,13 +4,12 @@ import io
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator
-from functools import lru_cache
 from itertools import islice
 from pathlib import PurePosixPath
-from threading import Lock
 
-from app.config import ROOT, get_settings
+from app.config import get_settings
 from app.db import Chunk
+from app.embeddings import count_tokens
 
 MAX_TOKENS = 450  # heading + text; the model truncates at 512
 OVERLAP_TOKENS = 50
@@ -33,27 +32,6 @@ class IngestError(ValueError):
     """The file cannot be used; the message is safe to show to the uploader."""
 
 
-_tokenizer_lock = Lock()  # uploads run in threads; the tokenizer is not thread safe
-
-
-@lru_cache
-def _tokenizer():
-    from transformers import AutoTokenizer
-
-    name = get_settings().embedding_model
-    local = ROOT / name
-    return AutoTokenizer.from_pretrained(
-        str(local) if local.is_dir() else name,
-        cache_dir=str(ROOT / "models"),
-        local_files_only=True,
-    )
-
-
-def count_model_tokens(text: str) -> int:
-    with _tokenizer_lock:
-        return len(_tokenizer().encode(text, add_special_tokens=False, verbose=False))
-
-
 def file_extension(filename: str) -> str:
     extension = PurePosixPath(filename.lower()).suffix
     if extension not in EXTENSIONS:
@@ -61,7 +39,7 @@ def file_extension(filename: str) -> str:
     return extension
 
 
-def ingest(filename: str, data: bytes, count: TokenCounter = count_model_tokens) -> list[Chunk]:
+def ingest(filename: str, data: bytes, count: TokenCounter = count_tokens) -> list[Chunk]:
     """Extract and chunk a file. Raises IngestError if there is nothing usable."""
     extension = file_extension(filename)
     if not data:

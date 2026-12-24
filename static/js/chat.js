@@ -1,4 +1,5 @@
 import { $, el, api, countdown } from "./common.js";
+import { postWithProof, prepare } from "./pow.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const ICONS = {
@@ -56,6 +57,7 @@ function setPending(controller) {
 }
 
 input.addEventListener("input", updateCounter);
+input.addEventListener("input", () => prepare("chat"));
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -103,11 +105,12 @@ async function ask(question, item) {
 
   const turns = config.max_history_turns;
   try {
-    const result = await api("/api/chat", {
-      method: "POST",
-      json: { question, history: turns > 0 ? history.slice(-turns) : [] },
-      signal: controller.signal,
-    });
+    const result = await postWithProof(
+      "chat",
+      "/api/chat",
+      { question, history: turns > 0 ? history.slice(-turns) : [] },
+      controller.signal,
+    );
     renderAnswer(reply, result);
     history.push(result.id);
     announce(`Answer: ${result.answer}`);
@@ -214,11 +217,13 @@ function supportNotice() {
 function renderAnswer(reply, result) {
   const prefix = `source-${++turnCount}`;
   const sources = result.sources ?? [];
+  // Degraded: the AI limit is used up, so these are search results, not citations.
+  const title = result.degraded ? "Closest help passages" : "Sources";
   reply.replaceChildren(el("p", { class: "answer" }, ...answerNodes(result.answer, sources, prefix)));
   if (sources.length) {
     reply.append(
-      el("p", { class: "sources-title", text: "Sources" }),
-      el("ol", { class: "sources", "aria-label": "Sources" }, ...sources.map((s) => sourceCard(s, prefix))),
+      el("p", { class: "sources-title", text: title }),
+      el("ol", { class: "sources", "aria-label": title }, ...sources.map((s) => sourceCard(s, prefix))),
     );
   }
   if (!result.known) reply.append(supportNotice());

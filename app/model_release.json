@@ -1,0 +1,6 @@
+{
+  "url": "https://github.com/shreyaandatta/supportpilot/releases/download/model-v1/e5-supportpilot-int8.tar.gz",
+  "asset": "e5-supportpilot-int8.tar.gz",
+  "folder": "models/e5-supportpilot-onnx",
+  "sha256": "17c8cbe4af2b75bcc4a7dce3cbacf4e12b32673104c8d005582865590461de90"
+}

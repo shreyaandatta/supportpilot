@@ -9,6 +9,7 @@ import secrets
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from functools import lru_cache
 from threading import Condition
@@ -21,8 +22,13 @@ from app.db import session
 log = logging.getLogger(__name__)
 
 SLOT_WAIT_SECONDS = 3
+VERCEL_ADDRESS_HEADER = "x-vercel-forwarded-for"
+SITE_HARD_LIMIT = 5  # times the site's daily questions; past it nothing is answered
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_FAILURES_KEPT = 100
 GEMINI_WINDOW_SECONDS = 3600
 HOUR_LIMIT = "This demo is very busy right now. Please try again later."
+NETWORK_LIMIT = "Too many questions from your network. Please try again later."
 SITE_LIMIT = "This demo has reached its question limit for today. Please come back tomorrow."
 
 
@@ -70,6 +76,10 @@ def client_address(request: Request) -> str:
     Each trusted proxy appends the address it saw, so with N of them only the Nth
     entry from the right is reliable. Anything further left is typed by the visitor.
     """
+    if get_settings().on_vercel:
+        # Vercel sets this itself and drops whatever the visitor sent.
+        address = _parse_ip(request.headers.get(VERCEL_ADDRESS_HEADER, "").split(",")[0])
+        return _address_key(address)
     peer = request.client.host if request.client else ""
     forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
     hops = get_settings().trusted_proxy_hops
@@ -84,7 +94,10 @@ def client_address(request: Request) -> str:
         return "untrusted-forwarded"
     else:
         address = _parse_ip(peer)
+    return _address_key(address)
 
+
+def _address_key(address: ipaddress.IPv4Address | ipaddress.IPv6Address | None) -> str:
     if address is None:
         return "unknown"
     if address.version == 6:
@@ -95,17 +108,42 @@ def client_address(request: Request) -> str:
     return str(address)
 
 
-@lru_cache
-def _hash_key() -> bytes:
-    # IPv4 addresses are few enough to hash them all, so the hash needs a secret
-    # that is not in the database. The API key is one that survives restarts.
-    secret = get_settings().gemini_api_key.encode() or secrets.token_bytes(32)
-    return hmac.digest(secret, b"supportpilot visitor hash", "sha256")
+def _network(address: str) -> str:
+    """The /24 (IPv4) or /48 (IPv6) around an address. Renting whole networks costs
+    more than renting addresses inside one."""
+    try:
+        network = ipaddress.ip_network(address)
+    except ValueError:
+        return address  # "unknown"
+    return str(network.supernet(new_prefix=24 if network.version == 4 else 48))
 
 
-def visitor_id(request: Request) -> str:
-    """A dependency: a stable id for the visitor that does not reveal the address."""
-    return hmac.new(_hash_key(), client_address(request).encode(), hashlib.sha256).hexdigest()
+_random_secret = secrets.token_bytes(32)
+
+
+def secret_key(purpose: str) -> bytes:
+    """A secret that every instance shares and that is not in the database."""
+    s = get_settings()
+    secret = (s.gemini_api_key or s.admin_password).encode() or _random_secret
+    return hmac.digest(secret, f"supportpilot {purpose}".encode(), "sha256")
+
+
+@dataclass(frozen=True)
+class Visitor:
+    """Keyed hashes: IPv4 addresses are few enough to hash them all and compare."""
+
+    id: str
+    network: str
+
+
+def identify(request: Request) -> Visitor:
+    """A dependency: who is asking, without revealing the address."""
+    key, address = secret_key("visitor hash"), client_address(request)
+
+    def digest(value: str) -> str:
+        return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+
+    return Visitor(digest(address), digest("network " + _network(address)))
 
 
 # --- Per visitor ---
@@ -159,23 +197,62 @@ def take(
         )
 
 
-def take_question(visitor: str) -> None:
+def take_question(visitor: Visitor) -> bool:
+    """Count a question, or raise LimitExceeded. Returns whether Gemini may be asked."""
     s = get_settings()
     take(
         "chat",
-        visitor,
+        visitor.id,
         per_window=s.questions_per_minute,
         per_day=s.questions_per_day,
         gap_seconds=s.question_gap_seconds,
     )
+    # After the visitor's own limit, so that one refused visitor cannot use up the
+    # allowance of the neighbours.
+    try:
+        take(
+            "chat-network",
+            visitor.network,
+            per_window=s.network_questions_per_minute,
+            per_day=s.network_questions_per_day,
+        )
+    except LimitExceeded as e:
+        raise LimitExceeded(NETWORK_LIMIT, e.retry_after) from None
     # Cached answers and refusals cost no Gemini call, but still CPU time and a row.
     with session() as conn:
         today = conn.execute(
             "SELECT count(*) FROM answers"
             " WHERE created_at >= date_trunc('day', now(), 'UTC')"
         ).fetchone()[0]
-    if today >= s.site_questions_per_day:
+    if today >= s.site_questions_per_day * SITE_HARD_LIMIT:
         raise LimitExceeded(SITE_LIMIT, _until_tomorrow(datetime.now(UTC)))
+    return today < s.site_questions_per_day
+
+
+# --- Login ---
+
+
+def note_login_failure() -> None:
+    """Only makes the proof of work harder. A site-wide refusal here would let
+    attackers lock the real admin out."""
+    try:
+        take(
+            "login-failures",
+            "site",
+            per_window=LOGIN_FAILURES_KEPT,
+            window_seconds=LOGIN_WINDOW_SECONDS,
+        )
+    except LimitExceeded:
+        pass
+
+
+def login_failures() -> int:
+    with session() as conn:
+        return conn.execute(
+            "SELECT count(*) FROM rate_limits r, unnest(r.recent) AS failed"
+            " WHERE r.scope = 'login-failures' AND failed > now() - make_interval(secs => %s)",
+            (LOGIN_WINDOW_SECONDS,),
+        ).fetchone()[0]
 
 
 # --- Whole site ---
@@ -187,12 +264,6 @@ def gemini_calls_today() -> int:
             "SELECT calls FROM gemini_usage WHERE day = (now() AT TIME ZONE 'utc')::date"
         ).fetchone()
     return row[0] if row else 0
-
-
-def check_gemini_budget() -> None:
-    """Refuse early, before embedding. reserve_gemini_call is what enforces the cap."""
-    if gemini_calls_today() >= get_settings().gemini_calls_per_day:
-        raise LimitExceeded(SITE_LIMIT, _until_tomorrow(datetime.now(UTC)))
 
 
 def reserve_gemini_call() -> None:
@@ -237,7 +308,8 @@ def _slots() -> _Slots:
 
 @contextmanager
 def answer_slot(visitor: str) -> Iterator[None]:
-    """Bound the questions being embedded and answered at once, in this process."""
+    """Bound the questions being embedded and answered at once. Per process on purpose:
+    it protects this instance's processor and memory. The caps above are shared."""
     slots = _slots()
     with slots.changed:
         if not slots.changed.wait_for(lambda: slots.free_for(visitor), SLOT_WAIT_SECONDS):

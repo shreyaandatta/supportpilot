@@ -1,0 +1,73 @@
+[
+  {
+    "name": "pilot",
+    "file": "pilot.glb",
+    "parts": [
+      "pilot_arm_L",
+      "pilot_arm_R",
+      "pilot_body",
+      "pilot_head",
+      "pilot_wing_L",
+      "pilot_wing_R"
+    ],
+    "height": 1.093,
+    "triangles": 15820,
+    "role": "Hero: flies in, reacts through the page, shrugs at \"I don't know\""
+  },
+  {
+    "name": "bubble",
+    "file": "bubble.glb",
+    "parts": [
+      "bubble_body",
+      "bubble_dot_1",
+      "bubble_dot_2",
+      "bubble_dot_3"
+    ],
+    "height": 0.629,
+    "triangles": 6960,
+    "role": "Questions drifting in the hero; dots can animate as typing"
+  },
+  {
+    "name": "docs",
+    "file": "docs.glb",
+    "parts": [
+      "docs_back",
+      "docs_mid",
+      "docs_top"
+    ],
+    "height": 0.684,
+    "triangles": 6920,
+    "role": "\"Drop in your docs\" upload section; top page can lift off"
+  },
+  {
+    "name": "plane",
+    "file": "plane.glb",
+    "parts": [
+      "plane_body"
+    ],
+    "height": 0.211,
+    "triangles": 5500,
+    "role": "Carries the question between sections; nose points to +Z"
+  },
+  {
+    "name": "pin",
+    "file": "pin.glb",
+    "parts": [
+      "pin_body"
+    ],
+    "height": 0.568,
+    "triangles": 5900,
+    "role": "Marks citations"
+  },
+  {
+    "name": "shield",
+    "file": "shield.glb",
+    "parts": [
+      "shield_body",
+      "shield_star"
+    ],
+    "height": 0.77,
+    "triangles": 6400,
+    "role": "Safety and limits section"
+  }
+]

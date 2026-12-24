@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from app.answer import SYSTEM, Turn, answer
 from app.config import get_settings
 from app.db import session
-from app.limits import answer_slot, check_gemini_budget, gemini_calls_today, take_question
+from app.limits import Visitor, answer_slot, gemini_calls_today, take_question
 
 
 def _normalise(question: str) -> str:
@@ -43,7 +43,19 @@ def _look_up(question: str, history: Sequence[Turn]) -> tuple[str, dict | None]:
             " WHERE key = %s AND created_at > now() - make_interval(hours => %s)",
             (key, get_settings().cache_hours),
         ).fetchone()
-    return key, row[0] if row else None
+    # Entries from before this field existed have none.
+    return key, {"degraded": False, **row[0]} if row else None
+
+
+def _store(key: str, response: dict) -> None:
+    with session() as conn:
+        # If the documents changed meanwhile, this key is never read again.
+        conn.execute(
+            "INSERT INTO answer_cache (key, response) VALUES (%s, %s)"
+            " ON CONFLICT (key) DO UPDATE"
+            " SET response = EXCLUDED.response, created_at = now()",
+            (key, Jsonb(response)),
+        )
 
 
 def _previous_turns(answer_ids: Sequence[UUID]) -> list[Turn]:
@@ -58,37 +70,29 @@ def _previous_turns(answer_ids: Sequence[UUID]) -> list[Turn]:
     return [turns[id] for id in answer_ids if id in turns]
 
 
-def ask(question: str, previous: Sequence[UUID], visitor: str) -> dict:
-    """Return {id, answer, known, sources}. Raises LimitExceeded or LLMError.
+def ask(question: str, previous: Sequence[UUID], visitor: Visitor) -> dict:
+    """Return {id, answer, known, degraded, sources}. Raises LimitExceeded or LLMError.
 
     previous holds the ids of this visitor's last answers, oldest first.
     """
-    take_question(visitor)
+    use_llm = take_question(visitor)
     history = _previous_turns(previous)
     _, response = _look_up(question, history)
     cached = response is not None
     if not cached:
-        check_gemini_budget()
-        with answer_slot(visitor):
+        with answer_slot(visitor.id):
             # Someone may have asked the same thing while this request waited.
             key, response = _look_up(question, history)
             cached = response is not None
             if not cached:
-                result = answer(question, history=history)
-                response = asdict(result)
-                with session() as conn:
-                    # If the documents changed meanwhile, this key is never read again.
-                    conn.execute(
-                        "INSERT INTO answer_cache (key, response) VALUES (%s, %s)"
-                        " ON CONFLICT (key) DO UPDATE"
-                        " SET response = EXCLUDED.response, created_at = now()",
-                        (key, Jsonb(response)),
-                    )
+                response = asdict(answer(question, history=history, use_llm=use_llm))
+                if not response["degraded"]:  # the next visitor may get a real answer
+                    _store(key, response)
     with session() as conn:
         answer_id = conn.execute(
-            "INSERT INTO answers (question, answer, known, cached) VALUES (%s, %s, %s, %s)"
-            " RETURNING id",
-            (question, response["answer"], response["known"], cached),
+            "INSERT INTO answers (question, answer, known, cached, degraded)"
+            " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (question, response["answer"], response["known"], cached, response["degraded"]),
         ).fetchone()[0]
     return {"id": str(answer_id), **response}
 
@@ -105,7 +109,8 @@ def save_feedback(answer_id: UUID, helpful: bool) -> bool:
 def unanswered(limit: int) -> list[dict]:
     with session() as conn:
         rows = conn.execute(
-            "SELECT max(question), count(*), max(created_at) FROM answers WHERE NOT known"
+            "SELECT max(question), count(*), max(created_at) FROM answers"
+            " WHERE NOT known AND NOT degraded"
             " GROUP BY lower(question) ORDER BY max(created_at) DESC LIMIT %s",
             (limit,),
         ).fetchall()
@@ -117,7 +122,7 @@ def usage(days: int = 14) -> dict:
     with session() as conn:
         rows = conn.execute(
             """
-            SELECT d::date, count(a.id), count(a.id) FILTER (WHERE NOT a.known),
+            SELECT d::date, count(a.id), count(a.id) FILTER (WHERE NOT a.known AND NOT a.degraded),
                    count(a.id) FILTER (WHERE a.cached),
                    coalesce((SELECT calls FROM gemini_usage g WHERE g.day = d::date), 0)
             FROM generate_series(
@@ -159,3 +164,4 @@ def purge(conn: psycopg.Connection) -> None:
     )
     conn.execute("DELETE FROM rate_limits WHERE day < (now() AT TIME ZONE 'utc')::date - 1")
     conn.execute("DELETE FROM admin_sessions WHERE expires_at < now()")
+    conn.execute("DELETE FROM used_challenges WHERE expires_at < now()")

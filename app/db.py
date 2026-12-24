@@ -1,16 +1,23 @@
 """Schema and document storage."""
 
+import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+from uuid import uuid4
 
 import psycopg
 from pgvector.psycopg import register_vector
+from psycopg import sql
 from psycopg_pool import ConnectionPool
 
 from app.config import get_settings
 from app.embeddings import DIMENSIONS, Embedder, get_embedder
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2  # raise it with every change to SCHEMA
 
 # No vector index: an exact scan has perfect recall and is fast enough for one
 # business's docs. Add HNSW (vector_cosine_ops) if that stops being true.
@@ -39,6 +46,10 @@ CREATE TABLE IF NOT EXISTS app_state (
     id int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     docs_revision bigint NOT NULL DEFAULT 0
 );
+ALTER TABLE app_state ADD COLUMN IF NOT EXISTS schema_version int NOT NULL DEFAULT 0;
+-- Which model made the vectors, see embeddings.model_version().
+ALTER TABLE app_state ADD COLUMN IF NOT EXISTS embedding_model text;
+ALTER TABLE app_state ADD COLUMN IF NOT EXISTS demo_seeded boolean NOT NULL DEFAULT false;
 INSERT INTO app_state DEFAULT VALUES ON CONFLICT DO NOTHING;
 -- visitor is a keyed hash of the IP address, never the address itself.
 CREATE TABLE IF NOT EXISTS rate_limits (
@@ -67,20 +78,30 @@ CREATE TABLE IF NOT EXISTS answers (
     cached boolean NOT NULL,
     helpful boolean
 );
+ALTER TABLE answers ADD COLUMN IF NOT EXISTS degraded boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS answers_created_idx ON answers (created_at);
 CREATE TABLE IF NOT EXISTS admin_sessions (
     token_hash text PRIMARY KEY,
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS used_challenges (
+    id text PRIMARY KEY,
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leases (
+    name text PRIMARY KEY,
+    holder uuid NOT NULL,
     expires_at timestamptz NOT NULL
 );
 """
 
 
 POOL_SIZE = 10
-_SESSION_SETTINGS = """
-SET statement_timeout = '5s';
-SET lock_timeout = '3s';
-SET idle_in_transaction_session_timeout = '15s';
-"""
+_SESSION_SETTINGS = {
+    "statement_timeout": "5s",
+    "lock_timeout": "3s",
+    "idle_in_transaction_session_timeout": "15s",
+}
 
 
 class DocumentLimitError(ValueError):
@@ -96,7 +117,8 @@ class Chunk:
 
 def connect(url: str | None = None) -> psycopg.Connection:
     """Open an unpooled autocommit connection, for setup and tests. Requests use session()."""
-    conn = psycopg.connect(url or get_settings().database_url, autocommit=True)
+    url = url or get_settings().direct_database_url
+    conn = psycopg.connect(url, autocommit=True, prepare_threshold=None)
     try:
         register_vector(conn)
     except psycopg.ProgrammingError:
@@ -107,28 +129,64 @@ def connect(url: str | None = None) -> psycopg.Connection:
     return conn
 
 
+def ensure_schema(conn: psycopg.Connection) -> None:
+    """init_schema, if it is needed: every new instance starts here, so be quick."""
+    try:
+        version = conn.execute("SELECT schema_version FROM app_state").fetchone()
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        version = None
+    if version is None or version[0] < SCHEMA_VERSION:
+        init_schema(conn)
+
+
 def init_schema(conn: psycopg.Connection) -> None:
-    """Create the extension and tables if missing. Safe to run at every start."""
+    """Create the extension and tables if missing. Safe to repeat."""
     with conn.transaction():
+        conn.execute("SET LOCAL statement_timeout = 0")
         # Two processes starting together would race on CREATE ... IF NOT EXISTS.
         conn.execute("SELECT pg_advisory_xact_lock(727274)")
         conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         conn.execute(SCHEMA)
+        conn.execute("UPDATE app_state SET schema_version = %s", (SCHEMA_VERSION,))
     register_vector(conn)
+    if get_settings().database_pooled:
+        _set_role_timeouts(conn)
+
+
+def _set_role_timeouts(conn: psycopg.Connection) -> None:
+    """A transaction pooler shares connections and forgets SET, so the timeouts go on
+    this app's database role instead, for this database only."""
+    try:
+        with conn.transaction():
+            for name, value in _SESSION_SETTINGS.items():
+                conn.execute(
+                    sql.SQL("ALTER ROLE CURRENT_USER IN DATABASE {} SET {} = {}").format(
+                        sql.Identifier(conn.info.dbname), sql.Identifier(name), sql.Literal(value)
+                    )
+                )
+    except psycopg.Error as e:
+        log.warning("Could not set timeouts on the database role: %s", e)
 
 
 def make_pool(url: str) -> ConnectionPool:
+    s = get_settings()
+
     def configure(conn: psycopg.Connection) -> None:
-        conn.execute(_SESSION_SETTINGS)
+        if not s.database_pooled:
+            for name, value in _SESSION_SETTINGS.items():
+                conn.execute(f"SET {name} = '{value}'")
         register_vector(conn)
 
     # The schema must exist first: register_vector needs the extension.
     return ConnectionPool(
         url,
-        min_size=1,
-        max_size=POOL_SIZE,
-        timeout=5,
-        kwargs={"autocommit": True, "connect_timeout": 5},
+        # Vercel freezes idle instances, so they should not hold connections.
+        min_size=0 if s.on_vercel else 1,
+        max_size=5 if s.on_vercel else POOL_SIZE,
+        max_idle=30 if s.on_vercel else 600,
+        timeout=10,  # a sleeping serverless database needs a moment
+        # Prepared statements belong to one connection; a pooler switches between them.
+        kwargs={"autocommit": True, "connect_timeout": 10, "prepare_threshold": None},
         configure=configure,
         check=ConnectionPool.check_connection,
         open=True,
@@ -147,7 +205,28 @@ def session() -> Iterator[psycopg.Connection]:
         yield conn
 
 
-def _documents_changed(conn: psycopg.Connection) -> None:
+@contextmanager
+def lease(name: str, seconds: int) -> Iterator[bool]:
+    """A lock shared by all instances. Yields whether it was free. It runs out by
+    itself, because an instance can be stopped before it lets go."""
+    holder = uuid4()
+    with session() as conn:
+        taken = conn.execute(
+            "INSERT INTO leases VALUES (%s, %s, now() + make_interval(secs => %s))"
+            " ON CONFLICT (name) DO UPDATE"
+            " SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at"
+            " WHERE leases.expires_at < now()",
+            (name, holder, seconds),
+        ).rowcount
+    try:
+        yield bool(taken)
+    finally:
+        if taken:
+            with session() as conn:
+                conn.execute("DELETE FROM leases WHERE name = %s AND holder = %s", (name, holder))
+
+
+def documents_changed(conn: psycopg.Connection) -> None:
     """Call first inside a transaction: the row lock also serialises document changes."""
     conn.execute("UPDATE app_state SET docs_revision = docs_revision + 1")
     conn.execute("DELETE FROM answer_cache")
@@ -172,8 +251,13 @@ def list_documents(conn: psycopg.Connection) -> list[dict]:
 
 def delete_document(conn: psycopg.Connection, document_id: int) -> bool:
     with conn.transaction():
-        _documents_changed(conn)
+        documents_changed(conn)
         return conn.execute("DELETE FROM documents WHERE id = %s", (document_id,)).rowcount > 0
+
+
+def passage_text(heading: str | None, text: str) -> str:
+    """What gets embedded for a chunk."""
+    return f"{heading}\n{text}" if heading else text
 
 
 def store_document(
@@ -197,10 +281,10 @@ def store_document(
     _check_room(conn, name, max_documents)  # before the slow part, and again below
     # Embed before the transaction so a slow model holds no locks.
     vectors = (embedder or get_embedder()).embed_passages(
-        [f"{c.heading}\n{c.text}" if c.heading else c.text for c in chunks]
+        [passage_text(c.heading, c.text) for c in chunks]
     )
     with conn.transaction(), conn.cursor() as cur:
-        _documents_changed(conn)
+        documents_changed(conn)
         _check_room(conn, name, max_documents)
         cur.execute("DELETE FROM documents WHERE name = %s", (name,))
         cur.execute("INSERT INTO documents (name) VALUES (%s) RETURNING id", (name,))

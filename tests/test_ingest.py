@@ -13,7 +13,8 @@ from pypdf import PdfWriter
 from app import auth, chat, main
 from app.answer import Answer, Source
 from app.config import ROOT
-from app.ingest import MAX_TOKENS, OVERLAP_TOKENS, IngestError, count_model_tokens, ingest
+from app.embeddings import count_tokens
+from app.ingest import MAX_TOKENS, OVERLAP_TOKENS, IngestError, ingest
 from app.llm import LLMError
 from conftest import make_pdf
 
@@ -62,7 +63,7 @@ def test_chunks_fit_the_real_model(body):
     assert len(chunks) > 1
     for c in chunks:
         # +10: the model also sees "passage: " and its special tokens.
-        assert count_model_tokens(f"{c.heading}\n{c.text}") + 10 <= 512
+        assert count_tokens(f"{c.heading}\n{c.text}") + 10 <= 512
 
 
 def test_pdf_keeps_page_numbers():
@@ -106,6 +107,7 @@ def stored(monkeypatch):
     calls = []
     monkeypatch.setitem(main.app.dependency_overrides, auth.require_admin, lambda: None)
     monkeypatch.setattr(main, "session", lambda: nullcontext())
+    monkeypatch.setattr(main, "lease", lambda *args: nullcontext(True))
     monkeypatch.setattr(
         main, "store_document", lambda conn, name, chunks: calls.append((name, chunks)) or 7
     )
@@ -152,7 +154,12 @@ def test_missing_file_is_400(stored):
     assert client.post("/api/documents").status_code == 400
 
 
-def test_chat_returns_answer_and_sources(monkeypatch):
+@pytest.fixture
+def no_proof(monkeypatch):
+    monkeypatch.setattr(main.proof, "check", lambda *args: None)
+
+
+def test_chat_returns_answer_and_sources(monkeypatch, no_proof):
     source = Source(1, "faq.md", None, "FAQ", "We ship in India.")
     result = {"id": "x", **asdict(Answer("India only [1].", [source], True))}
     monkeypatch.setattr(chat, "ask", lambda *args: result)
@@ -161,7 +168,7 @@ def test_chat_returns_answer_and_sources(monkeypatch):
 
 
 @pytest.mark.parametrize("key,status", [("test-value", 502), ("", 503)])
-def test_llm_failures_hide_the_cause(monkeypatch, env, key, status):
+def test_llm_failures_hide_the_cause(monkeypatch, env, no_proof, key, status):
     def fail(*args):
         raise LLMError("Gemini request failed.")
 
@@ -172,7 +179,7 @@ def test_llm_failures_hide_the_cause(monkeypatch, env, key, status):
     assert "Gemini" not in response.text and response.json()["detail"]
 
 
-def test_database_down_is_503(monkeypatch):
+def test_database_down_is_503(monkeypatch, no_proof):
     def down(*args):
         raise main.psycopg.OperationalError("connection refused to secret-host")
 

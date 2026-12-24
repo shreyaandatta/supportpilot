@@ -8,13 +8,17 @@ from fastapi import HTTPException, Request, Response
 
 from app.config import get_settings
 from app.db import session
-from app.limits import take
+from app.limits import LOGIN_WINDOW_SECONDS, Visitor, note_login_failure, take
+from app.proof import Proof, check
 
 COOKIE = "supportpilot_admin"
 CSRF_HEADER = "X-CSRF-Token"
 LOGIN_ATTEMPTS = 5
-LOGIN_WINDOW_SECONDS = 15 * 60
-SITE_LOGIN_ATTEMPTS = 100  # all visitors together, against guessing from many addresses
+NETWORK_LOGIN_ATTEMPTS = 20
+# There is no limit for all visitors together: attackers could reach it on purpose and
+# lock the admin out. Their failures make the proof of work harder instead.
+DEVICE_COOKIE = "supportpilot_device"
+DEVICE_DAYS = 180
 
 
 def _sign(purpose: str, token: str) -> str:
@@ -31,25 +35,52 @@ def _require_enabled() -> None:
 def _is_local(request: Request) -> bool:
     # A proxy may pass on its own idea of the host, so any sign of one means not local.
     proxied = get_settings().trusted_proxy_hops > 0 or "x-forwarded-for" in request.headers
+    proxied = proxied or get_settings().on_vercel
     return not proxied and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
 
 
-def login(request: Request, response: Response, visitor: str, password: str) -> str:
+def _known_device(request: Request) -> str | None:
+    """The id of a browser that has logged in before, from its signed cookie."""
+    value, _, signature = request.cookies.get(DEVICE_COOKIE, "").partition(".")
+    if value and hmac.compare_digest(signature.encode(), _sign("device", value).encode()):
+        return _sign("device id", value)
+    return None
+
+
+def _count_attempt(request: Request, visitor: Visitor) -> tuple[str, str]:
+    """Count one attempt, or raise LimitExceeded. Returns the scope and name used.
+
+    A known device has its own allowance, so guesses from the same address or
+    network do not use up the admin's. The cookie does not replace the password.
+    """
+    window = {"window_seconds": LOGIN_WINDOW_SECONDS}
+    if device := _known_device(request):
+        take("login-device", device, per_window=LOGIN_ATTEMPTS, **window)
+        return "login-device", device
+    take("login", visitor.id, per_window=LOGIN_ATTEMPTS, **window)
+    take("login-network", visitor.network, per_window=NETWORK_LOGIN_ATTEMPTS, **window)
+    return "login", visitor.id
+
+
+def login(
+    request: Request, response: Response, visitor: Visitor, password: str, proof: Proof | None
+) -> str:
     """Set the session cookie and return the CSRF token."""
     _require_enabled()
-    # Counted before checking, so parallel guesses cannot slip through.
-    take("login", visitor, per_window=LOGIN_ATTEMPTS, window_seconds=LOGIN_WINDOW_SECONDS)
-    take("login", "site", per_window=SITE_LOGIN_ATTEMPTS, window_seconds=LOGIN_WINDOW_SECONDS)
+    check("login", proof)
+    # Counted before checking the password, so parallel guesses cannot slip through.
+    counted = _count_attempt(request, visitor)
     expected = get_settings().admin_password
     # Equal-length digests: compare_digest alone would leak the length.
     if not hmac.compare_digest(_sign("login", password), _sign("login", expected)):
+        note_login_failure()
         raise HTTPException(401, "Wrong password.")
 
     token = secrets.token_urlsafe(32)
     token += "." + _sign("cookie", token)  # lets a made-up cookie fail without the database
     lifetime = timedelta(hours=get_settings().session_hours)
     with session() as conn:
-        conn.execute("DELETE FROM rate_limits WHERE scope = 'login' AND visitor = %s", (visitor,))
+        conn.execute("DELETE FROM rate_limits WHERE scope = %s AND visitor = %s", counted)
         conn.execute(
             "INSERT INTO admin_sessions (token_hash, expires_at) VALUES (%s, now() + %s)",
             (_sign("session", token), lifetime),
@@ -61,6 +92,17 @@ def login(request: Request, response: Response, visitor: str, password: str) -> 
         httponly=True,
         samesite="strict",
         secure=not _is_local(request),  # Safari drops Secure cookies on http://localhost
+    )
+    # Kept after logging out. Signed with the password, so changing it ends it.
+    device = secrets.token_urlsafe(32)
+    response.set_cookie(
+        DEVICE_COOKIE,
+        f"{device}.{_sign('device', device)}",
+        max_age=DEVICE_DAYS * 24 * 3600,
+        path="/api/admin/login",
+        httponly=True,
+        samesite="strict",
+        secure=not _is_local(request),
     )
     return _sign("csrf", token)
 

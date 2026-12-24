@@ -1,0 +1,36 @@
+# Runtime packages only: Vercel installs these, and the function must stay under 500 MB.
+# Tests, training and model export need requirements-dev.txt as well.
+[project]
+name = "supportpilot"
+version = "1.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi",
+    "google-genai",
+    "httpx",
+    "httpx2",
+    "numpy",
+    "onnxruntime",
+    "pgvector",
+    "psycopg[binary,pool]",
+    "pypdf",
+    "python-dotenv",
+    "python-multipart",
+    "tokenizers<1",  # 1.0 changed its API; the training packages also need the older one
+    "uvicorn",
+]
+
+[tool.uv]
+package = false
+# tokenizers wants this only for downloads, which the app never does. Saves 20 MB.
+override-dependencies = ["huggingface-hub ; sys_platform == 'never'"]
+
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[tool.vercel.scripts]
+build = "python scripts/vercel_build.py"
+
+# /static comes from the CDN, past the app's middleware. Its headers are in vercel.json.
+[tool.vercel.fastapi.static]
+cdn = true

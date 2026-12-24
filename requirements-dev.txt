@@ -1,0 +1,6 @@
+# Tests, fine-tuning and model export, on top of the packages in pyproject.toml:
+# uv pip install --no-config -r pyproject.toml -r requirements-dev.txt
+pytest
+onnx
+onnxscript
+sentence-transformers

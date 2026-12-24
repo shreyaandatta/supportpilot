@@ -1,11 +1,15 @@
+from types import SimpleNamespace
+
 import psycopg
 import pytest
 
-from app import answer, db, limits
+from app import answer, db, limits, main, proof
 from app.config import get_settings
 from app.db import connect, init_schema
 
-COUNTERS = "rate_limits, gemini_usage, answer_cache, answers, admin_sessions"
+COUNTERS = (
+    "rate_limits, gemini_usage, answer_cache, answers, admin_sessions, used_challenges, leases"
+)
 PASSWORD = "test-admin-password"
 
 
@@ -18,6 +22,7 @@ def no_real_services(monkeypatch):
 
     monkeypatch.setattr(db, "get_pool", refuse)
     monkeypatch.setattr(answer, "get_llm", refuse)
+    monkeypatch.setattr(main, "get_embedder", lambda: SimpleNamespace(warm_up=lambda: None))
 
 
 @pytest.fixture
@@ -27,6 +32,7 @@ def env(monkeypatch):
     def clear():
         get_settings.cache_clear()
         limits._slots.cache_clear()
+        proof._pressure.clear()
 
     def override(**values):
         for name, value in values.items():
@@ -114,6 +120,10 @@ def app_db(test_db, test_pool, env, monkeypatch):
         QUESTIONS_PER_DAY=1000,
         QUESTION_GAP_SECONDS=0,
         GEMINI_CALLS_PER_DAY=400,
+        NETWORK_QUESTIONS_PER_MINUTE=1000,
+        NETWORK_QUESTIONS_PER_DAY=1000,
+        POW_MIN_BITS=0,
+        POW_MAX_BITS=0,
     )
     yield test_db
     test_db.execute(f"TRUNCATE {COUNTERS}")

@@ -3,6 +3,7 @@
 The model is always a fake. Search is stubbed except where a test needs documents.
 """
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -17,10 +18,10 @@ from fastapi.testclient import TestClient
 from google.genai import errors
 
 from app import answer as answering
-from app import auth, chat, db, limits, main
+from app import auth, chat, db, limits, main, proof, setup
 from app.answer import Turn, cited_numbers
 from app.db import Chunk
-from app.embeddings import BATCH_SIZE, DIMENSIONS, E5Embedder
+from app.embeddings import DIMENSIONS, model_version
 from app.limits import LimitExceeded
 from app.llm import Draft, GeminiLLM, LLMError
 from app.retrieval import Hit
@@ -53,9 +54,28 @@ def llm(app_db, monkeypatch):
     return fake
 
 
+def solve(client, purpose="chat", nonces=range(10**6)):
+    made = client.get(f"/api/challenge?for={purpose}").json()
+    for nonce in nonces:
+        digest = hashlib.sha256(f"{made['challenge']}:{nonce}".encode()).digest()
+        if proof.leading_zero_bits(digest) >= made["difficulty"]:
+            return {"challenge": made["challenge"], "nonce": str(nonce)}
+    raise AssertionError("no nonce found")
+
+
+class Browser(TestClient):
+    """Adds the proof of work, as pow.js does, unless the test sends its own."""
+
+    def post(self, url, *, json=None, **extra):
+        purpose = {"/api/chat": "chat", "/api/admin/login": "login"}.get(url)
+        if purpose and json is not None and "pow" not in json:
+            json = {**json, "pow": solve(self, purpose)}
+        return super().post(url, json=json, **extra)
+
+
 @pytest.fixture
 def client(app_db):
-    return TestClient(main.app, base_url=BASE)
+    return Browser(main.app, base_url=BASE)
 
 
 @pytest.fixture
@@ -110,7 +130,7 @@ def test_refused_before_any_work(client, app_db, env, monkeypatch):
     monkeypatch.setattr(chat, "answer", never)
     env(QUESTIONS_PER_MINUTE=0)
     assert ask(client).status_code == 429
-    env(QUESTIONS_PER_MINUTE=5, GEMINI_CALLS_PER_DAY=0)
+    env(QUESTIONS_PER_MINUTE=5, NETWORK_QUESTIONS_PER_MINUTE=0)
     assert ask(client).status_code == 429
 
 
@@ -139,8 +159,120 @@ def test_forwarded_header_only_counts_behind_a_trusted_proxy(app_db, env):
 def test_addresses_are_stored_hashed(client, llm, env, app_db):
     env(TRUSTED_PROXY_HOPS=1)
     ask(client, headers={"X-Forwarded-For": "203.0.113.7"})
-    visitor = app_db.execute("SELECT visitor FROM rate_limits WHERE scope = 'chat'").fetchone()[0]
-    assert len(visitor) == 64
+    rows = app_db.execute("SELECT visitor FROM rate_limits WHERE scope LIKE 'chat%'").fetchall()
+    assert len(set(rows)) == 2 and all(len(visitor) == 64 for (visitor,) in rows)
+
+
+def test_on_vercel_only_its_own_header_names_the_visitor(app_db, env):
+    env(VERCEL=1, TRUSTED_PROXY_HOPS=1, MAX_UPLOAD_MB=50)
+
+    def address(**headers):
+        pairs = [(name.replace("_", "-").encode(), v.encode()) for name, v in headers.items()]
+        return limits.client_address(
+            limits.Request({"type": "http", "client": ("127.0.0.1", 1), "headers": pairs})
+        )
+
+    assert address(x_vercel_forwarded_for="1.1.1.1", x_forwarded_for="6.6.6.6") == "1.1.1.1"
+    assert address(x_forwarded_for="6.6.6.6") == "unknown"
+    assert main.get_settings().max_upload_mb == 4  # Vercel refuses larger bodies
+
+
+@pytest.mark.parametrize(
+    "address,network",
+    [
+        ("1.2.3.4", "1.2.3.0/24"),
+        ("2001:db8:1:2::/64", "2001:db8:1::/48"),
+        ("unknown", "unknown"),
+    ],
+)
+def test_network_of_an_address(address, network):
+    assert limits._network(address) == network
+
+
+def test_many_addresses_in_one_network_share_a_limit(client, llm, env):
+    env(TRUSTED_PROXY_HOPS=1, NETWORK_QUESTIONS_PER_MINUTE=3, QUESTIONS_PER_MINUTE=2)
+
+    def code(address):
+        return ask(client, headers={"X-Forwarded-For": address}).status_code
+
+    # The refused third question of 1.1.1.1 does not count for its neighbours.
+    assert [code("1.1.1.1") for _ in range(3)] == [200, 200, 429]
+    assert [code(f"1.1.1.{i}") for i in range(2, 5)] == [200, 429, 429]
+    assert code("1.1.2.1") == 200
+
+
+# --- Proof of work ---
+
+
+def test_questions_and_logins_need_a_proof_that_works_once(client, llm, env):
+    env(POW_MIN_BITS=8, POW_MAX_BITS=8)
+    question = {"question": "Refund time?"}
+    good = solve(client)
+    for bad in (
+        None,
+        {**good, "nonce": "x"},
+        {**good, "challenge": good["challenge"][:-1] + "~"},
+        {**good, "challenge": good["challenge"].replace("chat.8.", "chat.0.")},
+        {"challenge": "\u00e9", "nonce": "1"},
+        solve(client, "login"),  # made for something else
+    ):
+        assert client.post("/api/chat", json={**question, "pow": bad}).status_code == 428
+    assert llm.prompts == []
+    codes = burst(5, lambda i: client.post("/api/chat", json={**question, "pow": good}).status_code)
+    assert sorted(codes) == [200] + [428] * 4
+
+    refused = client.post("/api/admin/login", json={"password": PASSWORD, "pow": None})
+    assert refused.status_code == 428
+    assert client.post("/api/admin/login", json={"password": PASSWORD}).status_code == 200
+
+
+def test_proof_expires(client, llm, monkeypatch):
+    old = solve(client)
+    later = proof.time.time() + proof.LIFETIME_SECONDS + 1
+    monkeypatch.setattr(proof.time, "time", lambda: later)
+    assert client.post("/api/chat", json={"question": "Hi?", "pow": old}).status_code == 428
+
+
+def test_proof_gets_harder_under_load_and_old_easy_ones_stop_working(client, llm, env):
+    limits_ = {"GEMINI_CALLS_PER_DAY": 4, "POW_MIN_BITS": 1, "POW_MAX_BITS": 9}
+    env(**limits_)
+    easy = solve(client)
+    assert client.get("/api/challenge").json()["difficulty"] == 1
+    for i in range(4):
+        ask(client, f"Question {i}?")
+    env(**limits_)  # forget the reading that is kept for a few seconds
+    assert client.get("/api/challenge").json()["difficulty"] == 9
+    assert client.get("/api/challenge?for=login").json()["difficulty"] == 1
+    assert client.post("/api/chat", json={"question": "Hi?", "pow": easy}).status_code == 428
+    assert ask(client, "Hello?").status_code == 200
+
+
+# --- When Gemini cannot be asked ---
+
+
+def test_passages_are_shown_when_the_gemini_cap_is_reached(client, llm, env):
+    env(GEMINI_CALLS_PER_DAY=0)
+    result = ask(client).json()
+    assert result["degraded"] and not result["known"] and llm.prompts == []
+    assert [s["snippet"] for s in result["sources"]] == ["Refunds take 5 days."]
+    assert "limit" in ask(client, "Refund kab aayega?").json()["answer"]
+
+    env(GEMINI_CALLS_PER_DAY=400)  # and it is not kept in the cache
+    again = ask(client).json()
+    assert again["known"] and not again["degraded"]
+
+
+def test_passages_after_the_sites_daily_questions_then_nothing(client, llm, env):
+    env(SITE_QUESTIONS_PER_DAY=1)
+    results = [ask(client, f"Question {i}?") for i in range(6)]
+    assert [r.status_code for r in results] == [200] * 5 + [429]
+    assert [r.json()["degraded"] for r in results[:5]] == [False] + [True] * 4
+
+
+def test_degraded_answer_without_a_match(monkeypatch):
+    hit = Hit(1, "a.md", None, None, "Refunds take 5 days.", 0.01)
+    result = answering.answer("Hello?", search_fn=lambda q: [hit], use_llm=False)
+    assert result.sources == [] and not result.known
 
 
 # --- Site limit and the model wrapper ---
@@ -151,9 +283,8 @@ def test_site_cap_holds_under_a_burst_from_many_visitors(client, llm, env, app_d
     responses = burst(
         8, lambda i: ask(client, f"Question {i}?", headers={"X-Forwarded-For": f"1.1.1.{i}"})
     )
-    assert sorted(r.status_code for r in responses) == [200] * 3 + [429] * 5
+    assert sorted(r.json()["degraded"] for r in responses) == [False] * 3 + [True] * 5
     assert app_db.execute("SELECT calls FROM gemini_usage").fetchone()[0] == 3
-    assert "today" in next(r for r in responses if r.status_code == 429).json()["detail"]
 
 
 def gemini(monkeypatch, *results):
@@ -226,17 +357,21 @@ def test_one_visitor_cannot_hold_every_slot(app_db, env, monkeypatch):
 
 def test_hourly_gemini_cap(client, llm, env, app_db):
     env(GEMINI_CALLS_PER_HOUR=2)
-    codes = [ask(client, f"Question {i}?").status_code for i in range(3)]
-    assert codes == [200, 200, 429] and limits.gemini_calls_today() == 2
+    degraded = [ask(client, f"Question {i}?").json()["degraded"] for i in range(3)]
+    assert degraded == [False, False, True] and limits.gemini_calls_today() == 2
     app_db.execute(
         "UPDATE rate_limits SET recent = ARRAY[now() - interval '61 minutes'] WHERE scope = 'gemini'"
     )
-    assert ask(client, "Question 3?").status_code == 200
+    assert not ask(client, "Question 3?").json()["degraded"]
 
 
-def test_site_question_cap_counts_answers_without_gemini(client, llm, env):
-    env(SITE_QUESTIONS_PER_DAY=2)
-    assert [ask(client).status_code for _ in range(3)] == [200, 200, 429]
+def test_geminis_own_quota_counts_as_a_limit(app_db, env, monkeypatch):
+    env(GEMINI_API_KEY="test-value")
+    quota = errors.ClientError(429, {"error": {"status": "RESOURCE_EXHAUSTED", "message": "x"}})
+    model, left = gemini(monkeypatch, quota, GOOD)
+    with pytest.raises(LimitExceeded):
+        model.draft("s", "p")
+    assert left == [GOOD]  # no retry
 
 
 # --- Cache ---
@@ -260,8 +395,8 @@ def test_repeated_question_is_cached_until_documents_change(client, llm, app_db)
 def test_answer_in_flight_during_a_document_change_is_not_reused(client, llm, app_db, monkeypatch):
     real = chat.answer
 
-    def slow(question, history):
-        result = real(question, history=history)
+    def slow(question, **options):
+        result = real(question, **options)
         db.store_document(app_db, "new.md", [Chunk("New.")], FakeEmbedder())
         return result
 
@@ -275,8 +410,8 @@ def test_answer_in_flight_during_a_document_change_is_not_reused(client, llm, ap
 def test_cache_still_answers_when_the_site_cap_is_reached(client, llm, env):
     ask(client)
     env(GEMINI_CALLS_PER_DAY=1)
-    assert ask(client).status_code == 200
-    assert ask(client, "Something else?").status_code == 429
+    assert ask(client).json()["known"]
+    assert ask(client, "Something else?").json()["degraded"]
 
 
 def test_history_is_looked_up_and_cannot_be_made_up(client, llm):
@@ -332,7 +467,7 @@ def test_odd_characters_do_not_break_the_database(client, llm):
     assert ask(client, "Refund\x00 time?").status_code == 200
     raw = client.post(
         "/api/chat",
-        content=b'{"question": "\\ud800 refund"}',
+        content=b'{"question": "\\ud800 refund", "pow": %s}' % json.dumps(solve(client)).encode(),
         headers={"Content-Type": "application/json"},
     )
     assert raw.status_code in (200, 400)
@@ -475,16 +610,32 @@ def test_parallel_password_guesses_are_limited(client):
     assert client.post("/api/admin/login", json={"password": PASSWORD}).status_code == 429
 
 
-def test_password_guesses_from_many_addresses_are_limited(client, env, monkeypatch):
-    env(TRUSTED_PROXY_HOPS=1)
-    monkeypatch.setattr(auth, "SITE_LOGIN_ATTEMPTS", 3)
-    codes = [
-        client.post(
-            "/api/admin/login", json={"password": "x"}, headers={"X-Forwarded-For": f"1.1.1.{i}"}
+def test_attackers_cannot_lock_the_admin_out(app_db, env):
+    env(TRUSTED_PROXY_HOPS=1, POW_MIN_BITS=0, POW_MAX_BITS=6)
+
+    def login(browser, address, password="wrong"):
+        return browser.post(
+            "/api/admin/login", json={"password": password}, headers={"X-Forwarded-For": address}
         ).status_code
-        for i in range(4)
-    ]
-    assert codes == [401] * 3 + [429]
+
+    admin = Browser(main.app, base_url=BASE)
+    assert login(admin, "9.9.9.9", PASSWORD) == 200
+
+    attacker = Browser(main.app, base_url=BASE)
+    codes = [login(attacker, f"9.9.9.{i // 5}") for i in range(1, 26)]
+    assert codes == [401] * 19 + [429] * 6  # one network; the admin's login counted too
+    codes = [login(attacker, f"1.1.{i}.1") for i in range(60)]
+    assert set(codes) == {401}  # each network is new, but the work gets harder
+    env()
+    assert attacker.get("/api/challenge?for=login").json()["difficulty"] == 6
+
+    # A new browser elsewhere, and the known one inside the blocked network.
+    assert login(Browser(main.app, base_url=BASE), "8.8.8.8", PASSWORD) == 200
+    assert login(admin, "9.9.9.9", PASSWORD) == 200
+    # A made-up device cookie does not help, and a real one has its own limit.
+    attacker.cookies.set("supportpilot_device", "a.b")
+    assert login(attacker, "9.9.9.9") == 429
+    assert [login(admin, "9.9.9.9") for _ in range(6)] == [401] * 5 + [429]
 
 
 @pytest.mark.parametrize("cookie", [b"guess", b"a.b", b"\xe9.\xe9"])
@@ -500,7 +651,7 @@ def test_made_up_cookie_does_not_reach_the_database(client, monkeypatch, cookie)
 
 
 def test_cookie_is_secure_behind_a_proxy_that_reports_localhost(app_db):
-    local = TestClient(main.app, base_url="http://localhost")
+    local = Browser(main.app, base_url="http://localhost")
     for headers, secure in (({}, False), ({"X-Forwarded-For": "1.1.1.1"}, True)):
         response = local.post("/api/admin/login", json={"password": PASSWORD}, headers=headers)
         assert ("secure" in response.headers["set-cookie"].lower()) is secure
@@ -531,9 +682,66 @@ def test_upload_list_replace_and_delete(admin, env):
 
 
 def test_second_upload_waits_its_turn(admin):
-    with main._upload_lock:
-        response = admin.post("/api/documents", files={"file": ("a.md", b"Hello")})
-    assert response.status_code == 409
+    def upload():
+        return admin.post("/api/documents", files={"file": ("a.md", b"Hello")}).status_code
+
+    with db.lease("upload", 60) as free:
+        assert free and upload() == 409
+    assert upload() == 201
+
+
+def test_a_lease_left_behind_runs_out(app_db):
+    with db.lease("x", 0) as first, db.lease("x", 60) as second, db.lease("x", 60) as third:
+        assert (first, second, third) == (True, True, False)
+    with db.lease("x", 60) as free:
+        assert free
+
+
+# --- Preparing a database ---
+
+
+def test_prepare_seeds_once_and_embeds_again_after_a_model_change(app_db, monkeypatch):
+    fake = FakeEmbedder()
+    monkeypatch.setattr(db, "get_embedder", lambda: fake)
+    monkeypatch.setattr(setup, "get_embedder", lambda: fake)
+    app_db.execute("UPDATE app_state SET demo_seeded = false, embedding_model = NULL")
+
+    def documents():
+        return app_db.execute("SELECT count(*) FROM documents").fetchone()[0]
+
+    setup.prepare(app_db)
+    assert documents() == 3
+    app_db.execute("DELETE FROM documents WHERE name = 'account.md'")
+    setup.prepare(app_db)
+    assert documents() == 2  # not brought back
+
+    app_db.execute("UPDATE app_state SET embedding_model = 'old'")
+    fake.embed_passages = lambda texts: -np.ones((len(texts), DIMENSIONS), dtype=np.float32)
+    first = "SELECT embedding[1] FROM (SELECT embedding::real[] FROM chunks LIMIT 1) AS c"
+    setup.prepare(app_db, only_if_empty=True)  # a preview leaves the live vectors alone
+    assert app_db.execute(first).fetchone()[0] == 1
+    setup.prepare(app_db)
+    assert app_db.execute(first).fetchone()[0] == -1
+    model = app_db.execute("SELECT embedding_model FROM app_state").fetchone()[0]
+    assert model == model_version()
+
+
+def test_schema_is_only_created_when_needed(app_db, monkeypatch):
+    monkeypatch.setattr(db, "init_schema", lambda conn: 1 / 0)
+    db.ensure_schema(app_db)
+
+
+def test_behind_a_transaction_pooler_no_session_settings_are_sent(test_db, env):
+    env(DATABASE_POOLED=1)
+    try:
+        db.init_schema(test_db)
+        with db.make_pool(main.get_settings().test_database_url) as pool:
+            with pool.connection() as conn:
+                source = "SELECT setting, source FROM pg_settings WHERE name = 'statement_timeout'"
+                assert conn.execute(source).fetchone() == ("5000", "database user")
+    finally:
+        name = test_db.info.dbname
+        test_db.execute(f'ALTER ROLE CURRENT_USER IN DATABASE "{name}" RESET ALL')
 
 
 # --- Everything else ---
@@ -552,7 +760,7 @@ def test_headers_and_hidden_docs(client, monkeypatch):
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(chat, "ask", crash)
-    response = ask(TestClient(main.app, base_url=BASE, raise_server_exceptions=False))
+    response = ask(Browser(main.app, base_url=BASE, raise_server_exceptions=False))
     assert response.status_code == 500 and "secret" not in response.text
     assert "Content-Security-Policy" in response.headers
 
@@ -572,16 +780,3 @@ def test_config_lists_public_settings_only(client, env):
 def test_statement_timeout_is_set(app_db):
     with db.session() as conn:
         assert conn.execute("SHOW statement_timeout").fetchone()[0] == "5s"
-
-
-def test_embedding_runs_in_batches(monkeypatch):
-    sizes = []
-    embedder = E5Embedder("unused")
-
-    def encode(texts, prefix):
-        sizes.append(len(texts))
-        return np.zeros((len(texts), DIMENSIONS))
-
-    monkeypatch.setattr(embedder, "_encode", encode)
-    assert embedder.embed_passages(["x"] * (BATCH_SIZE + 3)).shape == (BATCH_SIZE + 3, DIMENSIONS)
-    assert sizes == [BATCH_SIZE, 3]
