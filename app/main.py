@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import unicodedata
 from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from threading import Lock
@@ -19,7 +20,6 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
 from app import auth, chat
-from app.answer import Turn
 from app.config import ROOT, get_settings
 from app.db import (
     DocumentLimitError,
@@ -43,7 +43,6 @@ MAX_UPLOAD_BYTES = get_settings().max_upload_mb * 1024 * 1024
 MAX_BODY_BYTES = 64 * 1024  # everything except uploads
 MAX_NAME_CHARS = 200
 MAX_HISTORY_TURNS = 2
-MAX_HISTORY_ANSWER_CHARS = 5000
 FEEDBACK_PER_MINUTE = 20
 PURGE_SECONDS = 3600
 
@@ -157,19 +156,17 @@ def admin_page() -> FileResponse:
 
 
 def _clean(text: str) -> str:
-    """Drop what Postgres rejects (NUL, half surrogate pairs) and other control characters."""
+    """Drop what Postgres rejects (NUL, half surrogate pairs), other control characters
+    and invisible ones, which can hide instructions or make a repeat look new."""
     text = text.encode("utf-8", "replace").decode()
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
     return re.sub(r"[^\S\n\t ]|[\x00-\x08\x0e-\x1f\x7f]", " ", text).strip()
-
-
-class HistoryTurn(BaseModel):
-    question: str = Field(max_length=2000)
-    answer: str = Field(max_length=MAX_HISTORY_ANSWER_CHARS)
 
 
 class Question(BaseModel):
     question: str
-    history: list[HistoryTurn] = Field(default=[], max_length=MAX_HISTORY_TURNS)
+    # Ids of earlier answers. The text comes from our own log, never from the browser.
+    history: list[UUID] = Field(default=[], max_length=MAX_HISTORY_TURNS)
 
 
 class Feedback(BaseModel):
@@ -198,8 +195,7 @@ def ask_question(body: Question, visitor: Visitor) -> dict:
         raise HTTPException(400, "The question is empty.")
     if len(body.question) > limit:
         raise HTTPException(400, f"Please keep the question under {limit} characters.")
-    history = [Turn(_clean(t.question)[:limit], _clean(t.answer)) for t in body.history]
-    return chat.ask(question, history, visitor)
+    return chat.ask(question, body.history, visitor)
 
 
 @app.post("/api/feedback", status_code=204)

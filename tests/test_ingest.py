@@ -1,8 +1,10 @@
 """Extraction, chunking and endpoint validation. No database, no Gemini."""
 
 import io
+import time
 from contextlib import nullcontext
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -195,3 +197,20 @@ def test_document_limits(env):
     ]:
         with pytest.raises(IngestError, match=message):
             ingest(name, data)
+
+
+def test_long_heading_line_is_read_quickly():
+    start = time.monotonic()
+    text = "# a" + " " * 200_000 + "x ##\n\nHello\n\n# C#\n\nHi"
+    chunks = ingest("a.md", text.encode(), count=lambda t: len(t.split()))
+    assert time.monotonic() - start < 2
+    assert chunks[0].heading.endswith("x") and chunks[1].heading == "C#"
+
+
+def test_pdf_that_takes_too_long_is_refused(monkeypatch):
+    # Expires during the first page, not between pages.
+    clock = iter([0, 0])
+    fake = SimpleNamespace(monotonic=lambda: next(clock, 1000))
+    monkeypatch.setattr("app.ingest.time", fake)
+    with pytest.raises(IngestError, match="complex"):
+        ingest("a.pdf", make_pdf(["Hello"]))

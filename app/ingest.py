@@ -2,6 +2,7 @@
 
 import io
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
 from itertools import islice
@@ -14,6 +15,7 @@ from app.db import Chunk
 MAX_TOKENS = 450  # heading + text; the model truncates at 512
 OVERLAP_TOKENS = 50
 MAX_HEADING_CHARS = 200
+PDF_SECONDS = 60  # a small file can hold hours of drawing operations
 EXTENSIONS = {".pdf", ".md", ".markdown"}
 
 TokenCounter = Callable[[str], int]
@@ -22,7 +24,7 @@ TokenCounter = Callable[[str], int]
 _SPLITS = (("\n", r"\n"), (" ", r"(?<=[.!?\u0964])\s+"), (" ", r"\s+"))
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_ATX = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$")
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*))?$")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
 _LIST_OR_QUOTE = re.compile(r"^\s*([-*+>]|\d+[.)])\s")
 
@@ -102,8 +104,15 @@ def _pdf_sections(data: bytes) -> list[Section]:
         if len(reader.pages) > max_pages:
             raise IngestError(f"The PDF has too many pages. The limit is {max_pages}.")
         pages, chars = [], 0
+        deadline = time.monotonic() + PDF_SECONDS
+
+        def check_time(*args) -> None:  # called for every drawing operation
+            if time.monotonic() > deadline:
+                raise IngestError("The PDF is too complex to read.")
+
         for page in reader.pages:
-            pages.append(page.extract_text() or "")
+            check_time()
+            pages.append(page.extract_text(visitor_operand_before=check_time) or "")
             chars += len(pages[-1])
             _check_length(chars)
     except IngestError:
@@ -168,7 +177,7 @@ def _markdown_sections(data: bytes) -> list[Section]:
             fence = match[1]
             block.append(line)
         elif match := _ATX.match(line):
-            open_heading(len(match[1]), (match[2] or "").strip())
+            open_heading(len(match[1]), _heading_title(match[2] or ""))
         elif (match := _SETEXT.match(line)) and block and not _LIST_OR_QUOTE.match(block[0]):
             title = " ".join(part.strip() for part in block)
             block.clear()
@@ -180,6 +189,13 @@ def _markdown_sections(data: bytes) -> list[Section]:
     end_block()
     _add_section(sections, path, blocks)
     return sections
+
+
+def _heading_title(text: str) -> str:
+    """Drop a closing "##". Not in the pattern: that takes hours on a long run of spaces."""
+    text = text.strip()
+    title = text.rstrip("#")
+    return title.strip() if not title or title[-1].isspace() else text
 
 
 def _add_section(

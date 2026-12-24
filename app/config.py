@@ -34,6 +34,8 @@ class Settings:
     questions_per_minute: int
     questions_per_day: int
     question_gap_seconds: float
+    site_questions_per_day: int  # cached answers and refusals included
+    gemini_calls_per_hour: int
     gemini_calls_per_day: int
     max_concurrent_answers: int
 
@@ -75,6 +77,8 @@ def get_settings() -> Settings:
         questions_per_minute=int(get("QUESTIONS_PER_MINUTE", "5")),
         questions_per_day=int(get("QUESTIONS_PER_DAY", "30")),
         question_gap_seconds=float(get("QUESTION_GAP_SECONDS", "3")),
+        site_questions_per_day=int(get("SITE_QUESTIONS_PER_DAY", "2000")),
+        gemini_calls_per_hour=int(get("GEMINI_CALLS_PER_HOUR", "100")),
         gemini_calls_per_day=int(get("GEMINI_CALLS_PER_DAY", "400")),
         max_concurrent_answers=int(get("MAX_CONCURRENT_ANSWERS", "4")),
         gemini_timeout_seconds=float(get("GEMINI_TIMEOUT_SECONDS", "20")),

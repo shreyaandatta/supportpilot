@@ -6,11 +6,12 @@ import ipaddress
 import logging
 import math
 import secrets
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from functools import lru_cache
-from threading import BoundedSemaphore
+from threading import Condition
 
 from fastapi import Request
 
@@ -20,6 +21,8 @@ from app.db import session
 log = logging.getLogger(__name__)
 
 SLOT_WAIT_SECONDS = 3
+GEMINI_WINDOW_SECONDS = 3600
+HOUR_LIMIT = "This demo is very busy right now. Please try again later."
 SITE_LIMIT = "This demo has reached its question limit for today. Please come back tomorrow."
 
 
@@ -47,6 +50,20 @@ def _parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | Non
         return None
 
 
+def _peer_was_rewritten(request: Request, forwarded: str) -> bool:
+    """Whether the peer came from X-Forwarded-For and not from the connection.
+
+    Uvicorn sets port 0, which no real connection has, or the port in the header.
+    Comparing the address alone would let a visitor name their own address to get
+    out of their allowance.
+    """
+    if not request.client:
+        return False
+    host, port = request.client
+    entries = {entry.strip() for entry in forwarded.split(",")}
+    return port == 0 or f"{host}:{port}" in entries or f"[{host}]:{port}" in entries
+
+
 def client_address(request: Request) -> str:
     """The visitor's address: the peer, or what a trusted proxy reported.
 
@@ -60,7 +77,7 @@ def client_address(request: Request) -> str:
         entries = forwarded.split(",") if forwarded else []
         address = _parse_ip(entries[-hops]) if len(entries) >= hops else None
         address = address or _parse_ip(peer)
-    elif peer and peer in forwarded:
+    elif forwarded and _peer_was_rewritten(request, forwarded):
         # Uvicorn itself rewrites the peer from this header for local connections.
         # We were not told to trust it, so all such visitors share one allowance.
         log.warning("X-Forwarded-For is in use but TRUSTED_PROXY_HOPS is 0")
@@ -151,6 +168,14 @@ def take_question(visitor: str) -> None:
         per_day=s.questions_per_day,
         gap_seconds=s.question_gap_seconds,
     )
+    # Cached answers and refusals cost no Gemini call, but still CPU time and a row.
+    with session() as conn:
+        today = conn.execute(
+            "SELECT count(*) FROM answers"
+            " WHERE created_at >= date_trunc('day', now(), 'UTC')"
+        ).fetchone()[0]
+    if today >= s.site_questions_per_day:
+        raise LimitExceeded(SITE_LIMIT, _until_tomorrow(datetime.now(UTC)))
 
 
 # --- Whole site ---
@@ -173,6 +198,16 @@ def check_gemini_budget() -> None:
 def reserve_gemini_call() -> None:
     """Count one request to Gemini, or raise LimitExceeded. Failed requests stay counted."""
     limit = get_settings().gemini_calls_per_day
+    try:
+        # So that a few visitors cannot use up the whole day at once.
+        take(
+            "gemini",
+            "site",
+            per_window=get_settings().gemini_calls_per_hour,
+            window_seconds=GEMINI_WINDOW_SECONDS,
+        )
+    except LimitExceeded as e:
+        raise LimitExceeded(HOUR_LIMIT, e.retry_after) from None
     with session() as conn:
         reserved = limit > 0 and conn.execute(
             "INSERT INTO gemini_usage (day, calls) VALUES ((now() AT TIME ZONE 'utc')::date, 1)"
@@ -184,18 +219,36 @@ def reserve_gemini_call() -> None:
         raise LimitExceeded(SITE_LIMIT, _until_tomorrow(datetime.now(UTC)))
 
 
+class _Slots:
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.per_visitor = max(1, total // 2)  # nobody can hold them all
+        self.used: Counter[str] = Counter()
+        self.changed = Condition()
+
+    def free_for(self, visitor: str) -> bool:
+        return self.used.total() < self.total and self.used[visitor] < self.per_visitor
+
+
 @lru_cache
-def _slots() -> BoundedSemaphore:
-    return BoundedSemaphore(get_settings().max_concurrent_answers)
+def _slots() -> _Slots:
+    return _Slots(get_settings().max_concurrent_answers)
 
 
 @contextmanager
-def answer_slot() -> Iterator[None]:
+def answer_slot(visitor: str) -> Iterator[None]:
     """Bound the questions being embedded and answered at once, in this process."""
     slots = _slots()
-    if not slots.acquire(timeout=SLOT_WAIT_SECONDS):
-        raise LimitExceeded("The assistant is busy. Please try again in a moment.", 5, status=503)
+    with slots.changed:
+        if not slots.changed.wait_for(lambda: slots.free_for(visitor), SLOT_WAIT_SECONDS):
+            raise LimitExceeded(
+                "The assistant is busy. Please try again in a moment.", 5, status=503
+            )
+        slots.used[visitor] += 1
     try:
         yield
     finally:
-        slots.release()
+        with slots.changed:
+            slots.used[visitor] -= 1
+            slots.used += Counter()  # drop zero entries
+            slots.changed.notify_all()

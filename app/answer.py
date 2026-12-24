@@ -14,6 +14,7 @@ from app.retrieval import HINGLISH_WORDS, Hit, rrf_merge, search
 
 SNIPPET_CHARS = 300
 PREVIOUS_ANSWER_CHARS = 1000
+MAX_INTRO_CHARS = 80
 
 SYSTEM = """\
 You are a customer support assistant. You get JSON with a customer's question \
@@ -44,6 +45,7 @@ UNKNOWN_HINGLISH = "I don't know. Mujhe iska jawab documents mein nahi mila."
 # Any bracket holding only numbers and separators, so "[1-3]" is caught as invalid.
 _CITATION = re.compile(r"\[([\d\s,;\u2013-]*\d[\d\s,;\u2013-]*)\]")
 
+_LIST_ITEM = re.compile(r"(?:[-*\u2022]|\d+[.)])\s")
 
 # A URL, an email address or a bare domain such as example.com/path.
 _LINK = re.compile(
@@ -56,7 +58,7 @@ _LINK = re.compile(
 
 @dataclass(frozen=True)
 class Turn:
-    """An earlier question and answer, as reported by the browser. Untrusted."""
+    """An earlier question and answer. The question is the visitor's own text: untrusted."""
 
     question: str
     answer: str
@@ -81,13 +83,17 @@ class Answer:
 def cited_numbers(text: str, source_count: int) -> set[int] | None:
     """Return the cited source numbers, or None if the citations are not valid.
 
-    Every line needs a citation, except one ending in ":" that introduces a list,
-    and every number must be a source that was given to the model.
+    Every line needs a citation, except a short one ending in ":" right before a
+    list, and every number must be a source that was given to the model.
     """
     cited: set[int] = set()
-    for line in filter(None, map(str.strip, text.splitlines())):
+    lines = [line for line in map(str.strip, text.splitlines()) if line]
+    for line, following in zip(lines, [*lines[1:], ""]):
         groups = _CITATION.findall(line)
-        if not groups and not line.endswith(":"):
+        introduces_list = (
+            line.endswith(":") and len(line) <= MAX_INTRO_CHARS and _LIST_ITEM.match(following)
+        )
+        if not groups and not introduces_list:
             return None
         for group in groups:
             for part in group.split(","):

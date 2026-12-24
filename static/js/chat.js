@@ -1,6 +1,5 @@
 import { $, el, api, countdown } from "./common.js";
 
-const MAX_HISTORY_ANSWER = 5000;
 const SVG = "http://www.w3.org/2000/svg";
 const ICONS = {
   up: "M7 10v11H4V10zM7 10l5-7c1.7 0 2.5 1.3 2 3l-1 3h5.5c1.3 0 2.2 1.2 1.9 2.4l-1.7 7.8c-.2 1-1 1.8-2.1 1.8H7",
@@ -14,7 +13,7 @@ const send = $("send");
 const log = $("log");
 
 let config = { max_question_chars: 500, max_history_turns: 2, support_contact: null };
-const history = []; // answered turns, oldest first
+const history = []; // ids of the answers so far, oldest first
 let pending = null; // AbortController of the question being answered
 let failed = null; // { item, stop } of the last failed question
 let turnCount = 0;
@@ -110,7 +109,7 @@ async function ask(question, item) {
       signal: controller.signal,
     });
     renderAnswer(reply, result);
-    history.push({ question, answer: result.answer.slice(0, MAX_HISTORY_ANSWER) });
+    history.push(result.id);
     announce(`Answer: ${result.answer}`);
     scrollTo(item, "start");
   } catch (error) {

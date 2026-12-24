@@ -14,6 +14,7 @@ COOKIE = "supportpilot_admin"
 CSRF_HEADER = "X-CSRF-Token"
 LOGIN_ATTEMPTS = 5
 LOGIN_WINDOW_SECONDS = 15 * 60
+SITE_LOGIN_ATTEMPTS = 100  # all visitors together, against guessing from many addresses
 
 
 def _sign(purpose: str, token: str) -> str:
@@ -28,7 +29,9 @@ def _require_enabled() -> None:
 
 
 def _is_local(request: Request) -> bool:
-    return request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+    # A proxy may pass on its own idea of the host, so any sign of one means not local.
+    proxied = get_settings().trusted_proxy_hops > 0 or "x-forwarded-for" in request.headers
+    return not proxied and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
 
 
 def login(request: Request, response: Response, visitor: str, password: str) -> str:
@@ -36,12 +39,14 @@ def login(request: Request, response: Response, visitor: str, password: str) -> 
     _require_enabled()
     # Counted before checking, so parallel guesses cannot slip through.
     take("login", visitor, per_window=LOGIN_ATTEMPTS, window_seconds=LOGIN_WINDOW_SECONDS)
+    take("login", "site", per_window=SITE_LOGIN_ATTEMPTS, window_seconds=LOGIN_WINDOW_SECONDS)
     expected = get_settings().admin_password
     # Equal-length digests: compare_digest alone would leak the length.
     if not hmac.compare_digest(_sign("login", password), _sign("login", expected)):
         raise HTTPException(401, "Wrong password.")
 
     token = secrets.token_urlsafe(32)
+    token += "." + _sign("cookie", token)  # lets a made-up cookie fail without the database
     lifetime = timedelta(hours=get_settings().session_hours)
     with session() as conn:
         conn.execute("DELETE FROM rate_limits WHERE scope = 'login' AND visitor = %s", (visitor,))
@@ -64,6 +69,9 @@ def current_csrf(request: Request) -> str | None:
     """The CSRF token of a valid session, or None if there is no valid session."""
     token = request.cookies.get(COOKIE)
     if not token or not get_settings().admin_password:
+        return None
+    value, _, signature = token.partition(".")
+    if not hmac.compare_digest(signature.encode(), _sign("cookie", value).encode()):
         return None
     with session() as conn:
         found = conn.execute(

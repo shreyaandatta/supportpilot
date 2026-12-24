@@ -1,7 +1,7 @@
 # SupportPilot
 
 AI support app: upload PDF/Markdown, ask in English or Hinglish, get cited answers or "I don't know".
-Milestone 1 only: no auth, dashboard, refunds or multi-user.
+Portfolio project (public repo and live demo intended). No paid plans or multi-user yet.
 
 ## Stack
 Python 3.13 (.venv), FastAPI, PostgreSQL + pgvector, plain HTML/JS, Gemini API (google-genai),
@@ -13,7 +13,8 @@ local embeddings: fine-tuned multilingual-e5-base in models/e5-supportpilot (git
 - App: `.venv/bin/uvicorn app.main:app --reload`
 
 ## Layout
-app/{config,db,embeddings,retrieval,llm,answer,ingest,main}.py, static/index.html, tests/
+app/{config,db,embeddings,retrieval,llm,answer,chat,ingest,limits,auth,security,main}.py,
+static/ (chat + admin, strict CSP, no innerHTML), scripts/seed_demo.py, tests/
 
 ## Decisions
 - Vector + full-text search merged with RRF; citations checked in code.
@@ -21,14 +22,14 @@ app/{config,db,embeddings,retrieval,llm,answer,ingest,main}.py, static/index.htm
   (its scores are far lower). Base model: 0.74. Both set in .env.
 - Changing EMBEDDING_MODEL means re-uploading all documents.
 - "Train a model" = fine-tune the e5 embeddings for Hinglish on Google Colab (not on this Mac).
-  Gemini still writes answers. User has been told this assumption.
+  Gemini (gemini-3.5-flash-lite) writes answers.
 - Keys live in .env (gitignored). Never print them.
 
-## Status (Milestone 1 done)
-- 67 tests pass, 5 xfail. Upload, cited answers and "I don't know" checked live.
-- Fine-tuned in Colab (training/colab_train.py, data in training/data.jsonl). Held-out synthetic,
-  dense only: Hinglish recall@1 0.33 -> 0.54, recall@6 0.69 -> 0.91; English @1 0.59 -> 0.64.
-- Model backup: ~/Downloads/e5-supportpilot.zip.
+## Status (Milestone 2 built)
+- 132 tests pass, 5 xfail (known retrieval gaps). Two security reviews done, findings fixed.
+- Not done: publish to GitHub, choose a host (ask the user before either).
+- Video on hold: user will add Blender skills and open Blender first. video/SCRIPT.md is a draft.
 
-## Next step
-Try real business docs and real customer questions; recheck the cutoff. Nothing committed yet.
+## Deploy notes
+Set TRUSTED_PROXY_HOPS, block direct access, rate-limit at the proxy, ship the fine-tuned
+weights separately (gitignored).

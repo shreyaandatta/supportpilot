@@ -23,12 +23,12 @@ def _normalise(question: str) -> str:
 
 def _cache_key(question: str, history: Sequence[Turn], revision: int) -> str:
     s = get_settings()
-    # The history is part of the key: a made-up one must not affect other visitors.
+    # The history is part of the key: it changes what the question means.
     parts = [
         revision,
         [s.gemini_model, s.embedding_model, s.min_similarity, s.top_k, SYSTEM],
         _normalise(question),
-        [[turn.question, turn.answer] for turn in history],
+        [[_normalise(turn.question), turn.answer] for turn in history],
     ]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -46,14 +46,30 @@ def _look_up(question: str, history: Sequence[Turn]) -> tuple[str, dict | None]:
     return key, row[0] if row else None
 
 
-def ask(question: str, history: Sequence[Turn], visitor: str) -> dict:
-    """Return {id, answer, known, sources}. Raises LimitExceeded or LLMError."""
+def _previous_turns(answer_ids: Sequence[UUID]) -> list[Turn]:
+    """Earlier turns as they were really answered. Unknown or purged ids are skipped."""
+    if not answer_ids:
+        return []
+    with session() as conn:
+        rows = conn.execute(
+            "SELECT id, question, answer FROM answers WHERE id = ANY(%s)", (list(answer_ids),)
+        ).fetchall()
+    turns = {id: Turn(question, answer) for id, question, answer in rows}
+    return [turns[id] for id in answer_ids if id in turns]
+
+
+def ask(question: str, previous: Sequence[UUID], visitor: str) -> dict:
+    """Return {id, answer, known, sources}. Raises LimitExceeded or LLMError.
+
+    previous holds the ids of this visitor's last answers, oldest first.
+    """
     take_question(visitor)
+    history = _previous_turns(previous)
     _, response = _look_up(question, history)
     cached = response is not None
     if not cached:
         check_gemini_budget()
-        with answer_slot():
+        with answer_slot(visitor):
             # Someone may have asked the same thing while this request waited.
             key, response = _look_up(question, history)
             cached = response is not None
