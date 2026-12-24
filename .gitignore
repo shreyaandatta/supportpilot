@@ -12,3 +12,6 @@ data/
 design/gemini/
 design/*.blend1
 design/*.blend
+.vercel
+.env*
+!.env.example
