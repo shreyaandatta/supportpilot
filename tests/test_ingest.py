@@ -2,12 +2,13 @@
 
 import io
 from contextlib import nullcontext
+from dataclasses import asdict
 
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
-from app import main
+from app import auth, chat, main
 from app.answer import Answer, Source
 from app.config import ROOT
 from app.ingest import MAX_TOKENS, OVERLAP_TOKENS, IngestError, count_model_tokens, ingest
@@ -101,7 +102,8 @@ def test_unusable_files_are_rejected(name, data, message):
 @pytest.fixture
 def stored(monkeypatch):
     calls = []
-    monkeypatch.setattr(main, "connect", lambda: nullcontext())
+    monkeypatch.setitem(main.app.dependency_overrides, auth.require_admin, lambda: None)
+    monkeypatch.setattr(main, "session", lambda: nullcontext())
     monkeypatch.setattr(
         main, "store_document", lambda conn, name, chunks: calls.append((name, chunks)) or 7
     )
@@ -144,37 +146,35 @@ def test_bad_questions_are_400(body):
     assert client.post("/api/chat", json=body).status_code == 400
 
 
-def test_missing_file_is_400():
+def test_missing_file_is_400(stored):
     assert client.post("/api/documents").status_code == 400
 
 
 def test_chat_returns_answer_and_sources(monkeypatch):
     source = Source(1, "faq.md", None, "FAQ", "We ship in India.")
-    monkeypatch.setattr(main, "answer", lambda q: Answer("India only [1].", [source], True))
+    result = {"id": "x", **asdict(Answer("India only [1].", [source], True))}
+    monkeypatch.setattr(chat, "ask", lambda *args: result)
     body = client.post("/api/chat", json={"question": "Where?"}).json()
     assert body["known"] and body["sources"][0]["document"] == "faq.md"
 
 
 @pytest.mark.parametrize("key,status", [("test-value", 502), ("", 503)])
-def test_llm_failures(monkeypatch, key, status):
-    def fail(question):
+def test_llm_failures_hide_the_cause(monkeypatch, env, key, status):
+    def fail(*args):
         raise LLMError("Gemini request failed.")
 
-    class FakeSettings:
-        gemini_api_key = key
-
-    monkeypatch.setattr(main, "answer", fail)
-    monkeypatch.setattr(main, "get_settings", FakeSettings)
+    env(GEMINI_API_KEY=key)
+    monkeypatch.setattr(chat, "ask", fail)
     response = client.post("/api/chat", json={"question": "Where?"})
     assert response.status_code == status
-    assert response.json() == {"detail": "Gemini request failed."}
+    assert "Gemini" not in response.text and response.json()["detail"]
 
 
 def test_database_down_is_503(monkeypatch):
-    def down(question):
+    def down(*args):
         raise main.psycopg.OperationalError("connection refused to secret-host")
 
-    monkeypatch.setattr(main, "answer", down)
+    monkeypatch.setattr(chat, "ask", down)
     response = client.post("/api/chat", json={"question": "Where?"})
     assert response.status_code == 503
     assert "secret-host" not in response.text
@@ -183,3 +183,15 @@ def test_database_down_is_503(monkeypatch):
 def test_page_is_served_and_never_uses_inner_html():
     assert client.get("/").status_code == 200
     assert "innerHTML" not in (ROOT / "static" / "index.html").read_text()
+
+
+def test_document_limits(env):
+    env(MAX_PDF_PAGES=2, MAX_DOCUMENT_CHARS=1000, MAX_CHUNKS=3)
+    for name, data, message in [
+        ("a.pdf", make_pdf(["one", "two", "three"]), "too many pages"),
+        ("a.pdf", make_pdf(["word " * 300]), "too much text"),
+        ("a.md", b"a" * 1001, "too much text"),
+        ("a.md", b"# H\n\ntext\n\n" * 4, "too long"),
+    ]:
+        with pytest.raises(IngestError, match=message):
+            ingest(name, data)

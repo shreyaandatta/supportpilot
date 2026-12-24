@@ -4,6 +4,7 @@ import io
 import re
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
+from itertools import islice
 from pathlib import PurePosixPath
 from threading import Lock
 
@@ -64,14 +65,24 @@ def ingest(filename: str, data: bytes, count: TokenCounter = count_model_tokens)
     if not data:
         raise IngestError("The file is empty.")
     sections = _pdf_sections(data) if extension == ".pdf" else _markdown_sections(data)
-    chunks = [
+    limit = get_settings().max_chunks
+    found = (
         chunk
         for heading, page, blocks in sections
         for chunk in _chunk_section(heading, page, blocks, count)
-    ]
+    )
+    chunks = list(islice(found, limit + 1))
     if not chunks:
         raise IngestError("The file has no text to index.")
+    if len(chunks) > limit:
+        raise IngestError(f"The file is too long: it needs more than {limit} sections.")
     return chunks
+
+
+def _check_length(chars: int) -> None:
+    limit = get_settings().max_document_chars
+    if chars > limit:
+        raise IngestError(f"The file has too much text. The limit is {limit:,} characters.")
 
 
 Section = tuple[str | None, int | None, list[str]]  # heading, page, paragraphs
@@ -87,7 +98,14 @@ def _pdf_sections(data: bytes) -> list[Section]:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
             raise IngestError("The PDF is password protected.")
-        pages = [page.extract_text() or "" for page in reader.pages]
+        max_pages = get_settings().max_pdf_pages
+        if len(reader.pages) > max_pages:
+            raise IngestError(f"The PDF has too many pages. The limit is {max_pages}.")
+        pages, chars = [], 0
+        for page in reader.pages:
+            pages.append(page.extract_text() or "")
+            chars += len(pages[-1])
+            _check_length(chars)
     except IngestError:
         raise
     except Exception as e:  # pypdf raises many types on damaged files
@@ -111,6 +129,7 @@ def _markdown_sections(data: bytes) -> list[Section]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         raise IngestError("The Markdown file must be UTF-8 text.") from e
+    _check_length(len(text))
     if "\x00" in text:
         raise IngestError("The file is not a text file.")
 

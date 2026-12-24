@@ -1,5 +1,6 @@
 """Local E5 embeddings, loaded on first use."""
 
+import time
 from collections.abc import Sequence
 from threading import Lock
 from typing import Protocol
@@ -9,6 +10,7 @@ import numpy as np
 from app.config import ROOT, get_settings
 
 DIMENSIONS = 768
+BATCH_SIZE = 16
 
 
 class Embedder(Protocol):
@@ -45,7 +47,14 @@ class E5Embedder:
     def embed_passages(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:
             return np.empty((0, DIMENSIONS), dtype=np.float32)
-        return self._encode(list(texts), "passage: ")
+        batches = []
+        for start in range(0, len(texts), BATCH_SIZE):
+            if start:
+                # The lock is not fair: without a pause this loop would take it
+                # straight back and a waiting question would stall for the whole file.
+                time.sleep(0.01)
+            batches.append(self._encode(list(texts[start : start + BATCH_SIZE]), "passage: "))
+        return np.concatenate(batches)
 
     def embed_query(self, text: str) -> np.ndarray:
         return self._encode([text], "query: ")[0]

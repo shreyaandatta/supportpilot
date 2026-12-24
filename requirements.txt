@@ -1,7 +1,7 @@
 fastapi
 uvicorn
 python-multipart
-psycopg[binary]
+psycopg[binary,pool]
 pgvector
 sentence-transformers
 pypdf

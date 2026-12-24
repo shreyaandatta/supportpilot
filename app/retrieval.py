@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import psycopg
 from psycopg.rows import dict_row
 
@@ -79,11 +80,17 @@ def search(
     question: str,
     k: int | None = None,
     embedder: Embedder | None = None,
+    vector: np.ndarray | None = None,
 ) -> list[Hit]:
-    """Return the k best chunks, best first."""
+    """Return the k best chunks, best first.
+
+    Pass `vector` to embed before taking a database connection.
+    """
     question = question.replace("\x00", "")
+    if vector is None:
+        vector = (embedder or get_embedder()).embed_query(question)
     params = {
-        "vector": (embedder or get_embedder()).embed_query(question),
+        "vector": vector,
         "question": question,
         "stopwords": STOPWORDS,
         "limit": CANDIDATES,

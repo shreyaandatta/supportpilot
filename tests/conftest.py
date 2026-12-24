@@ -1,8 +1,41 @@
 import psycopg
 import pytest
 
+from app import answer, db, limits
 from app.config import get_settings
 from app.db import connect, init_schema
+
+COUNTERS = "rate_limits, gemini_usage, answer_cache, answers, admin_sessions"
+PASSWORD = "test-admin-password"
+
+
+@pytest.fixture(autouse=True)
+def no_real_services(monkeypatch):
+    """Tests must not touch the real database or call Gemini by accident."""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test reached for a real service")
+
+    monkeypatch.setattr(db, "get_pool", refuse)
+    monkeypatch.setattr(answer, "get_llm", refuse)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """Call with settings to override, e.g. env(QUESTIONS_PER_DAY=2)."""
+
+    def clear():
+        get_settings.cache_clear()
+        limits._slots.cache_clear()
+
+    def override(**values):
+        for name, value in values.items():
+            monkeypatch.setenv(name, str(value))
+        clear()
+
+    yield override
+    monkeypatch.undo()
+    clear()
 
 
 def make_pdf(pages: list[str]) -> bytes:
@@ -61,3 +94,27 @@ def test_db():
         conn.execute("DELETE FROM documents")
         yield conn
         conn.execute("DELETE FROM documents")
+
+
+@pytest.fixture(scope="module")
+def test_pool(test_db):
+    with db.make_pool(get_settings().test_database_url) as pool:
+        yield pool
+
+
+@pytest.fixture
+def app_db(test_db, test_pool, env, monkeypatch):
+    """Run the app on the test database, with empty counters and generous limits."""
+    test_db.execute(f"TRUNCATE {COUNTERS}")
+    monkeypatch.setattr(db, "get_pool", lambda: test_pool)
+    env(
+        ADMIN_PASSWORD=PASSWORD,
+        TRUSTED_PROXY_HOPS=0,
+        QUESTIONS_PER_MINUTE=1000,
+        QUESTIONS_PER_DAY=1000,
+        QUESTION_GAP_SECONDS=0,
+        GEMINI_CALLS_PER_DAY=400,
+    )
+    yield test_db
+    test_db.execute(f"TRUNCATE {COUNTERS}")
+    test_db.execute("DELETE FROM documents")
