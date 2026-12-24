@@ -2,53 +2,206 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SupportPilot</title>
-<meta name="description" content="Customer support answers from a shop's help docs, in English or Hinglish, with sources.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SupportPilot: support answers in English and Hinglish, with sources</title>
+<meta name="description" content="SupportPilot answers customer questions from a shop's own help docs, in English or Hinglish, and shows where it read each answer. Try the live demo.">
+<meta name="theme-color" content="#0d1030">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/vendor/fonts/baloo-2-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/vendor/fonts/anek-latin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/css/base.css">
+<link rel="stylesheet" href="/static/css/site.css">
 <link rel="stylesheet" href="/static/css/chat.css">
+<script src="/static/js/boot.js"></script>
 <script type="module" src="/static/js/chat.js"></script>
+<script type="module" src="/static/js/site.js"></script>
 </head>
-<body class="chat-page">
-<a class="skip" href="#question">Skip to the question box</a>
-<header class="bar">
-  <div class="bar-inner">
-    <a class="brand" href="/">SupportPilot</a>
-    <nav aria-label="Main"><a href="/admin">Admin</a></nav>
+<body class="site">
+<a class="skip" href="#chat">Skip to the live chat</a>
+
+<div class="stage" aria-hidden="true">
+  <div class="sky" id="sky">
+    <div class="sky-night"></div>
+    <div class="sky-dawn" id="dawn"></div>
   </div>
+  <div class="backdrop rows" id="rows">
+    <p><span>Mera order kahan hai?</span><span>Where is my order?</span><span>Mera order kahan hai?</span></p>
+    <p><span>Refund kab aayega?</span><span>When do I get my refund?</span><span>Refund kab aayega?</span></p>
+    <p><span>Order cancel kaise karu?</span><span>How do I cancel?</span><span>Order cancel kaise karu?</span></p>
+    <p><span>COD milega?</span><span>Is cash on delivery available?</span><span>COD milega?</span></p>
+  </div>
+  <p class="backdrop unknown" id="unknown"><span>I don’t</span> <span>know</span></p>
+  <canvas id="scene"></canvas>
+  <div class="labels" id="labels"></div>
+  <div class="scrim" id="scrim"></div>
+</div>
+
+<header class="bar">
+  <a class="brand" href="/">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 11.2 21 3l-5.6 18-3.7-7.2z"/><path d="M21 3 11.7 13.8"/></svg>
+    SupportPilot
+  </a>
+  <nav aria-label="Main">
+    <a class="bar-link" href="https://github.com/shreyaandatta/supportpilot">GitHub</a>
+    <a class="button primary bar-cta" href="#chat">Ask the pilot</a>
+  </nav>
 </header>
 
-<main>
-  <section class="hero" aria-labelledby="title">
-    <div class="column">
-      <h1 id="title">Help-desk answers, with the source shown.</h1>
-      <p>Ask about a shop's orders, refunds or account in English or Hinglish. Answers cite its help docs, and say so when the docs don't cover it.</p>
-      <ul class="suggestions" id="suggestions" aria-label="Suggested questions" hidden></ul>
+<main id="main">
+  <section class="chapter hero" id="top" data-name="Night shift" aria-labelledby="title">
+    <div class="pane">
+      <div class="copy">
+        <h1 id="title">It’s 2 a.m. Someone wants their refund.</h1>
+        <p class="lede">SupportPilot answers customers from a shop’s own help docs, in English or Hinglish, and shows exactly where it read the answer.</p>
+        <p class="go">
+          <a class="button primary large" href="#chat">Ask the pilot
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 11.2 21 3l-5.6 18-3.7-7.2z"/><path d="M21 3 11.7 13.8"/></svg>
+          </a>
+          <a class="text-link" href="#night">or follow the flight</a>
+        </p>
+      </div>
+      <img class="still" src="/static/img/still-hello.webp" width="720" height="720" alt="The pilot, a small clay robot with goggles, a headset and wings, waving.">
     </div>
   </section>
 
-  <noscript><p class="column notice">This chat needs JavaScript.</p></noscript>
-
-  <section class="column" aria-label="Conversation">
-    <ol id="log" class="log"></ol>
+  <section class="chapter night" id="night" data-name="The problem" aria-labelledby="night-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="night-title">Same questions, every night.</h2>
+        <p>Where is my order? When does the refund come? The answers are already written down, on a help page nobody opens at that hour.</p>
+      </div>
+      <img class="still" src="/static/img/still-bubble.webp" width="720" height="720" loading="lazy" alt="The pilot thinking, with a clay speech bubble floating beside it.">
+    </div>
   </section>
-  <p class="sr-only" id="announce" role="status"></p>
+
+  <section class="chapter docs flip" id="docs" data-name="The docs" aria-labelledby="docs-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="docs-title">Hand over the help docs.</h2>
+        <p>Drop in PDF or Markdown files. SupportPilot splits them into short passages and files each one twice: by meaning, and by the words in it.</p>
+        <dl class="spec">
+          <div><dt>Takes</dt><dd>PDF and Markdown</dd></div>
+          <div><dt>Meaning</dt><dd>Vectors in pgvector</dd></div>
+          <div><dt>Words</dt><dd>PostgreSQL full-text search</dd></div>
+        </dl>
+      </div>
+      <img class="still" src="/static/img/still-docs.webp" width="720" height="720" loading="lazy" alt="A stack of thick clay pages with a folded amber corner.">
+    </div>
+  </section>
+
+  <section class="chapter answer" id="answer" data-name="The answer" aria-labelledby="answer-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="answer-title">Every answer shows its page.</h2>
+        <p class="sr-only">Example. Question: Mera refund kitne din mein aayega? Answer: Item warehouse pahunchne ke baad refund 5 se 7 business days mein process hota hai, source 1. Item damaged ho to 48 hours mein photos ke saath report karein, source 2. Source 1 is Refund timing and source 2 is Damaged or wrong item, both in refunds.md.</p>
+        <div class="exchange" id="exchange" aria-hidden="true">
+          <p class="ex-question" id="ex-question"><span>Mera refund kitne din mein aayega?</span></p>
+          <p class="ex-answer" id="ex-answer">Item warehouse pahunchne ke baad refund 5 se 7 business days mein process hota hai <b>1</b>. Item damaged ho to 48 hours mein photos ke saath report karein <b>2</b>.</p>
+          <ul class="ex-sources">
+            <li id="ex-source-1"><b>1</b> refunds.md, Refund timing</li>
+            <li id="ex-source-2"><b>2</b> refunds.md, Damaged or wrong item</li>
+          </ul>
+        </div>
+        <p class="note">Citations are checked in code. An answer that points at nothing never reaches the customer.</p>
+      </div>
+      <img class="still" src="/static/img/still-pin.webp" width="720" height="720" loading="lazy" alt="The pilot beside a clay help page with two amber pins stuck in it.">
+    </div>
+  </section>
+
+  <section class="chapter honest" id="honest" data-name="The limits of it" aria-labelledby="honest-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="honest-title">It would rather shrug than guess.</h2>
+        <p>Ask <q>Gift wrapping milegi?</q> and the demo shop’s docs say nothing about it. So the pilot says so, and points to a person who can help.</p>
+      </div>
+      <img class="still" src="/static/img/still-shrug.webp" width="720" height="720" loading="lazy" alt="The pilot shrugging with both arms out and its head tilted.">
+    </div>
+  </section>
+
+  <section class="chapter hinglish flip" id="hinglish" data-name="Hinglish" aria-labelledby="hinglish-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="hinglish-title">Trained for the way people actually type.</h2>
+        <p>Hindi in English letters trips up the search model. I fine-tuned it on question and passage pairs, and it now finds the right page far more often.</p>
+        <p class="shift"><span>69%</span>
+          <svg viewBox="0 0 48 24" aria-hidden="true"><path d="M2 12h42M34 3l10 9-10 9"/></svg><span class="sr-only"> to </span>
+          <strong id="pct">91%</strong></p>
+        <div class="dots" id="dots" aria-hidden="true"></div>
+        <p class="note">Right passage in the top 6, Hinglish questions, vector search only. Measured on generated test data, so real customers will likely see a smaller gain.</p>
+      </div>
+      <img class="still" src="/static/img/still-proud.webp" width="720" height="720" loading="lazy" alt="The pilot with both arms raised.">
+    </div>
+  </section>
+
+  <section class="chapter limits" id="limits" data-name="Safety" aria-labelledby="limits-title">
+    <div class="pane">
+      <div class="copy">
+        <h2 id="limits-title">Built to be left out on the open internet.</h2>
+        <ul class="plain">
+          <li><strong>5 questions a minute, 30 a day</strong> for each visitor.</li>
+          <li><strong>A small puzzle</strong> the browser solves before each question. It gets harder under attack.</li>
+          <li><strong>A daily cap on AI calls.</strong> Past it, visitors still get the matching passages.</li>
+          <li><strong>One locked door:</strong> only the admin can add or delete docs.</li>
+        </ul>
+      </div>
+      <img class="still" src="/static/img/still-shield.webp" width="720" height="720" loading="lazy" alt="The pilot behind a mint clay shield with an amber star.">
+    </div>
+  </section>
+
+  <section class="chapter chat" id="chat" data-name="Live chat" aria-labelledby="chat-title">
+    <div class="chat-wrap">
+      <h2 id="chat-title" tabindex="-1">Your turn. Ask it something.</h2>
+      <p class="lede">This is the real thing, answering from the help docs of a made-up shop.</p>
+
+      <div class="panel" id="panel">
+        <noscript><p class="notice">This chat needs JavaScript.</p></noscript>
+        <ul class="suggestions" id="suggestions" aria-label="Suggested questions" hidden></ul>
+        <ol id="log" class="log" aria-label="Conversation"></ol>
+        <p class="sr-only" id="announce" role="status"></p>
+        <form id="ask" class="composer" novalidate>
+          <label for="question">Your question</label>
+          <div class="field">
+            <textarea id="question" rows="1" maxlength="500" autocomplete="off" enterkeyhint="send"
+                      placeholder="Ask in English or Hinglish" aria-describedby="counter kept"></textarea>
+            <button class="button primary" id="send" type="submit">Ask</button>
+          </div>
+          <div class="composer-meta">
+            <p id="kept">Questions and answers are kept for 30 days.</p>
+            <p id="counter">0 / 500</p>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
 </main>
 
-<div class="composer">
-  <form id="ask" class="column" novalidate>
-    <label for="question" class="sr-only">Your question</label>
-    <div class="field">
-      <textarea id="question" rows="1" maxlength="500" autocomplete="off" enterkeyhint="send"
-                placeholder="Ask in English or Hinglish" aria-describedby="counter kept"></textarea>
-      <button class="button primary" id="send" type="submit">Ask</button>
+<nav class="rail" id="rail" aria-label="Chapters"><ol></ol></nav>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <p class="signoff">Signed off at dawn.</p>
+    <div class="footer-grid">
+      <div>
+        <h2>Under the hood</h2>
+        <p>Python and FastAPI, PostgreSQL with pgvector, a fine-tuned multilingual-e5 running on ONNX Runtime, and Gemini writing the answers. The page is plain HTML with three.js, GSAP and Lenis.</p>
+      </div>
+      <div>
+        <h2>Good to know</h2>
+        <p>The demo shop is fictional, so its policies apply to nobody. Questions and answers are kept for 30 days, then deleted.</p>
+        <p>The pilot and props were sculpted in Blender. The two sky pictures were made with Gemini.</p>
+      </div>
+      <div>
+        <h2>Look closer</h2>
+        <ul>
+          <li><a href="https://github.com/shreyaandatta/supportpilot">Source on GitHub</a></li>
+          <li><a href="https://github.com/shreyaandatta/supportpilot/blob/main/LICENSE.md">License</a></li>
+          <li><a href="/admin">Admin</a></li>
+        </ul>
+      </div>
     </div>
-    <div class="composer-meta">
-      <p id="kept">Questions and answers are kept for 30 days.</p>
-      <p id="counter">0 / 500</p>
-    </div>
-  </form>
-</div>
+    <p class="rights">© 2026 Shreyaan Datta. All rights reserved. See the <a href="https://github.com/shreyaandatta/supportpilot/blob/main/LICENSE.md">license</a>.</p>
+  </div>
+</footer>
+<div class="veil" id="veil" aria-hidden="true"></div>
 </body>
 </html>

@@ -1,5 +1,6 @@
 import { $, el, api, countdown } from "./common.js";
 import { postWithProof, prepare } from "./pow.js";
+import { scrollToElement as scrollTo } from "./scroll.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const ICONS = {
@@ -19,9 +20,8 @@ let pending = null; // AbortController of the question being answered
 let failed = null; // { item, stop } of the last failed question
 let turnCount = 0;
 
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const scrollTo = (element, block) =>
-  element.scrollIntoView({ block, behavior: reducedMotion.matches ? "auto" : "smooth" });
+// The pilot in the 3D scene reacts to the chat (static/js/scene.js).
+const pilot = (mood) => document.dispatchEvent(new CustomEvent("pilot", { detail: mood }));
 
 function announce(message) {
   $("announce").textContent = "";
@@ -101,6 +101,7 @@ async function ask(question, item) {
     ),
   );
   announce("Searching the help docs.");
+  pilot("thinking");
   scrollTo(item, "start");
 
   const turns = config.max_history_turns;
@@ -114,8 +115,10 @@ async function ask(question, item) {
     renderAnswer(reply, result);
     history.push(result.id);
     announce(`Answer: ${result.answer}`);
+    pilot(result.known ? "answer" : "unknown");
     scrollTo(item, "start");
   } catch (error) {
+    pilot(error.name === "AbortError" ? "idle" : "error");
     if (error.name === "AbortError") {
       item.remove();
       if (!input.value) input.value = question;

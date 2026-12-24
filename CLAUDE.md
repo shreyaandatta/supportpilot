@@ -5,31 +5,29 @@ Portfolio project (public repo and live demo intended). No paid plans or multi-u
 
 ## Stack
 Python 3.13 (.venv), FastAPI, PostgreSQL + pgvector, plain HTML/JS, Gemini API (google-genai),
-local embeddings: fine-tuned multilingual-e5-base in models/e5-supportpilot (gitignored).
+embeddings: fine-tuned multilingual-e5-base as quantized ONNX (no PyTorch at runtime).
 
 ## Commands
 - Start DB: `LC_ALL=en_US.UTF-8 /opt/homebrew/opt/postgresql@18/bin/pg_ctl -D ./.pgdata18 -l ./.pgdata18/server.log -o "-p 5433" -w start`
 - Tests: `.venv/bin/python -m pytest -q`
 - App: `.venv/bin/uvicorn app.main:app --reload`
+- Deps: pyproject.toml + uv.lock (dev: requirements-dev.txt)
 
 ## Layout
-app/{config,db,embeddings,retrieval,llm,answer,chat,ingest,limits,auth,security,main}.py,
-static/ (chat + admin, strict CSP, no innerHTML), scripts/seed_demo.py, tests/
+app/ (backend), static/ (site, chat, admin; vendored libs in static/vendor via scripts/vendor_web.sh),
+static/models/ (GLBs + node.json), design/BRIEF.md (look), scripts/, tests/
 
 ## Decisions
 - Vector + full-text search merged with RRF; citations checked in code.
-- Cutoff is permissive; the LLM does most refusing. Fine-tuned model: MIN_SIMILARITY=0.15
-  (its scores are far lower). Base model: 0.74. Both set in .env.
-- Changing EMBEDDING_MODEL means re-uploading all documents.
-- "Train a model" = fine-tune the e5 embeddings for Hinglish on Google Colab (not on this Mac).
-  Gemini (gemini-3.5-flash-lite) writes answers.
+- Cutoff is permissive (MIN_SIMILARITY=0.18); Gemini (gemini-3.5-flash-lite) does most refusing.
+- Changing the embedding model means re-embedding all documents (scripts/prepare_db.py).
+- Strict CSP, self only; no innerHTML. Chat and login need proof of work (static/js/pow.js).
 - Keys live in .env (gitignored). Never print them.
+- 3D: ONLY the `sculptor` agent (Opus 5.6) makes or edits models, with the installed Blender skills,
+  by sculpting. Never build geometry in code (a hook blocks it). No exceptions.
 
-## Status (Milestone 2 built)
-- 132 tests pass, 5 xfail (known retrieval gaps). Two security reviews done, findings fixed.
-- Not done: publish to GitHub, choose a host (ask the user before either).
-- Video on hold: user will add Blender skills and open Blender first. video/SCRIPT.md is a draft.
-
-## Deploy notes
-Set TRUSTED_PROXY_HOPS, block direct access, rate-limit at the proxy, ship the fine-tuned
-weights separately (gitignored).
+## Status
+- 149 tests pass, 5 xfail (known retrieval gaps). Website redesigned.
+- Deploy target: Vercel (needs VERCEL_SUPPORT_LARGE_FUNCTIONS=1); model ships as GitHub release `model-v1`.
+  Steps are in README.
+- Video on hold until the user says so. video/SCRIPT.md is a draft.
