@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · SupportPilot</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/css/base.css">
+<link rel="stylesheet" href="/static/css/admin.css">
+<script type="module" src="/static/js/admin.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <div class="bar-inner">
+    <a class="brand" href="/">SupportPilot</a>
+    <nav aria-label="Main">
+      <a href="/">Chat</a>
+      <button type="button" class="bar-button" id="logout" hidden>Log out</button>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="admin" tabindex="-1">
+  <p class="sr-only" id="announce" role="status"></p>
+  <noscript><p class="notice">The admin page needs JavaScript.</p></noscript>
+
+  <section id="view-loading">
+    <p class="muted" id="loading-text">Checking your session…</p>
+    <button type="button" class="button" id="loading-retry" hidden>Try again</button>
+  </section>
+
+  <section id="view-disabled" class="narrow" hidden>
+    <h1>Admin is turned off</h1>
+    <p>Set <code>ADMIN_PASSWORD</code> (at least 12 characters) and restart the app to manage documents.</p>
+  </section>
+
+  <section id="view-login" class="narrow" hidden>
+    <h1>Admin log in</h1>
+    <p class="muted" id="login-note">Manage the help docs and see what visitors asked.</p>
+    <form id="login">
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="current-password" maxlength="200" required>
+      <p class="notice" id="login-error" role="alert" hidden></p>
+      <button class="button primary" type="submit" id="login-button">Log in</button>
+    </form>
+  </section>
+
+  <div id="view-panel" hidden>
+    <h1>Admin</h1>
+
+    <section aria-labelledby="docs-title">
+      <h2 id="docs-title" tabindex="-1">Documents</h2>
+      <form id="upload" class="upload">
+        <label for="file">Add a help doc (PDF or Markdown)</label>
+        <div class="upload-row">
+          <input type="file" id="file" accept=".pdf,.md,.markdown" required aria-describedby="file-hint">
+          <button class="button primary" type="submit" id="upload-button">Upload</button>
+        </div>
+        <p class="hint" id="file-hint">A file with the same name replaces the old one.</p>
+        <p class="notice" id="upload-status" role="status" hidden></p>
+      </form>
+      <div id="documents"></div>
+    </section>
+
+    <section aria-labelledby="unanswered-title">
+      <h2 id="unanswered-title">Unanswered questions</h2>
+      <p class="hint">What the docs could not answer. Consider adding these.</p>
+      <div id="unanswered"></div>
+    </section>
+
+    <section aria-labelledby="usage-title">
+      <h2 id="usage-title">Usage</h2>
+      <div id="usage"></div>
+    </section>
+  </div>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+  <form method="dialog">
+    <h2 id="confirm-title">Delete this document?</h2>
+    <p id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="button" value="cancel" autofocus>Cancel</button>
+      <button class="button solid" value="delete">Delete</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

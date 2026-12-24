@@ -1,0 +1,159 @@
+.chat-page { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+.chat-page main { flex: 1; }
+
+.column { width: 100%; max-width: 760px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
+
+/* --- Hero --- */
+
+.hero { background: var(--wash); padding: 40px 0 32px; }
+.hero h1 { max-width: 18ch; }
+.hero p { max-width: 56ch; margin-top: 12px; color: var(--carbon); }
+
+.suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 0; padding: 0; list-style: none; }
+.suggestions li { max-width: 100%; }
+.suggestions .button { text-align: left; border-color: transparent; border-radius: 22px; }
+
+/* --- Conversation --- */
+
+.log { margin: 0; padding: 0; list-style: none; }
+.turn { padding: 32px 0 0; scroll-margin-top: 8px; animation: arrive 0.25s var(--ease); }
+.turn:last-child { padding-bottom: 32px; }
+
+@keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+
+.question {
+  width: fit-content;
+  max-width: 85%;
+  margin-left: auto;
+  padding: 10px 16px;
+  border-radius: var(--r-small);
+  background: var(--bone);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reply { margin-top: 20px; }
+.answer { max-width: 68ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.cite {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  margin: 0 1px;
+  padding: 0 6px;
+  border: 1px solid var(--frost);
+  border-radius: var(--r-pill);
+  background: var(--bone);
+  color: var(--carbon);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  vertical-align: 1px;
+}
+.cite:hover { border-color: var(--cobalt); }
+
+.sources-title { margin: 20px 0 8px; font-size: 0.875rem; font-weight: 600; }
+.sources { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--frost);
+  border-radius: var(--r-small);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  scroll-margin: 16px 0 160px;
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+.source.active { border-color: var(--cobalt); box-shadow: var(--shadow); }
+.source .cite { margin: 0; }
+.source-doc { font-weight: 600; }
+.source-where { color: var(--muted); }
+.source-snippet { margin-top: 6px; color: var(--carbon); }
+
+.support { margin-top: 16px; max-width: 68ch; }
+.support a { font-weight: 600; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.button[aria-pressed="true"],
+.button[aria-pressed="true"]:hover { border-color: var(--ink); background: var(--ink); color: var(--porcelain); }
+.action-status { margin-top: 8px; }
+
+/* --- Loading and errors --- */
+
+.loading p { font-size: 0.875rem; color: var(--muted); }
+.skeleton { display: grid; gap: 10px; margin: 12px 0 16px; }
+.skeleton span {
+  height: 14px;
+  border-radius: var(--r-tag);
+  background: var(--frost);
+  animation: pulse 1.4s ease-in-out infinite alternate;
+}
+.skeleton span:nth-child(2) { width: 86%; animation-delay: 0.15s; }
+.skeleton span:nth-child(3) { width: 58%; animation-delay: 0.3s; }
+@keyframes pulse { to { opacity: 0.45; } }
+
+.failure p + .button { margin-top: 12px; }
+
+/* --- Composer --- */
+
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  padding: 12px 0 max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--frost);
+  background: var(--porcelain);
+}
+.field {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--porcelain);
+  box-shadow: var(--shadow);
+}
+.field:focus-within { border-color: var(--cobalt); box-shadow: 0 0 0 1px var(--cobalt), var(--shadow); }
+.field textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--r-small);
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+}
+.field textarea::placeholder { color: var(--muted); }
+
+.composer-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 12px 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+#counter { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#counter.near { color: var(--ink); font-weight: 600; }
+
+@media (min-width: 700px) {
+  .hero { padding: 56px 0 40px; }
+  .hero h1 { font-size: 3rem; letter-spacing: -0.025em; }
+}
+
+/* On short screens a fixed composer would cover too much. */
+@media (max-height: 440px) {
+  .composer { position: static; }
+}
