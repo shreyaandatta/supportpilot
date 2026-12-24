@@ -15,3 +15,7 @@ design/*.blend
 .vercel
 .env*
 !.env.example
+video/*.blend*
+video/out/
+video/renders/
+video/assets/

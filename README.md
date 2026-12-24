@@ -3,6 +3,8 @@
 Customer-support answers from a shop's own help docs, in **English or Hinglish**, with the source shown.
 When the docs don't cover a question, it says so instead of guessing.
 
+**Live demo:** https://supportpilot-eta.vercel.app (the shop is fictional)
+
 ![Home page: the SupportPilot robot among speech bubbles in a night sky](docs/screenshots/home.jpg)
 
 ![Chat answering a Hinglish question with a cited source](docs/screenshots/chat-desktop.jpg)

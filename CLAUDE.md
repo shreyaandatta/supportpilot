@@ -28,6 +28,12 @@ static/models/ (GLBs + node.json), design/BRIEF.md (look), scripts/, tests/
 
 ## Status
 - 149 tests pass, 5 xfail (known retrieval gaps). Website redesigned.
-- Deploy target: Vercel (needs VERCEL_SUPPORT_LARGE_FUNCTIONS=1); model ships as GitHub release `model-v1`.
-  Steps are in README.
-- Video on hold until the user says so. video/SCRIPT.md is a draft.
+- Live: https://supportpilot-eta.vercel.app (Vercel + Neon; a push to main deploys). Model: release `model-v1`.
+  Firewall: 3 custom rules + bot protection, so scripts get 429 challenges. Steps in README.
+
+## Video (hold lifted 2026-12-24)
+- 3D highlight video of the product, made by the `sculptor` agent (Opus 5.6) in the open Blender.
+- Blender skills for all 3D work (same sculpt-only rule); HyperFrames skills for edit, titles and sound.
+- On-screen text and music, no voiceover. Cuts, zooms, frames. Real website screenshots only.
+- Invent no metrics, customers or claims. Script: video/SCRIPT.md. Output: video/out/.
+- Renders and .blend files stay out of git. Don't publish the video unless the user asks.
