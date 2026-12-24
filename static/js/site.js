@@ -123,6 +123,12 @@ async function start() {
   gsap.ticker.add(tick);
 
   // --- Links that jump inside the page ---
+  // How far into each chapter everything has arrived: a jump lands there, not on a half-told story.
+  const settled = { night: 0.4, docs: 0.35, answer: 0.75, honest: 0.5, hinglish: 0.7, limits: 0.75 };
+  const landing = (target) => {
+    const span = spans[chapters.indexOf(target)];
+    return target.id in settled ? span.start + settled[target.id] * (span.end - span.start) : target;
+  };
   const onClick = (event) => {
     const link = event.target.closest('a[href^="#"]');
     const target = link && $(link.hash.slice(1));
@@ -130,7 +136,7 @@ async function start() {
     event.preventDefault();
     history.pushState(null, "", link.hash);
     if (target.id === "chat") return toChat();
-    lenis.scrollTo(target, { duration: 1.6 });
+    lenis.scrollTo(landing(target), { duration: 1.6 });
     const heading = target.querySelector("h1, h2");
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
@@ -176,6 +182,12 @@ async function start() {
       onSplit: (self) => gsap.from(self.chars, { yPercent: 110, duration: 0.9, ease: "expo.out", stagger: 0.025, scrollTrigger: { trigger: signoff, start: "top 88%" } }),
     }));
     ScrollTrigger.refresh();
+    // The same for a page opened or reloaded on a chapter's address.
+    const linked = location.hash.slice(1);
+    if (linked in settled) {
+      lenis.resize();
+      lenis.scrollTo(landing($(linked)), { immediate: true, force: true });
+    }
   });
 
   cleanUp = () => {

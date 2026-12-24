@@ -157,6 +157,8 @@ h1 { font-size: clamp(2.75rem, 1.2rem + 6.2vw, 6rem); max-width: 11ch; }
   padding: 92px var(--edge) 84px;
 }
 .live .line-mask { padding-bottom: 0.18em; margin-bottom: -0.18em; }
+/* A jump moves focus to the heading for screen readers; it is not a control, so no ring. */
+.chapter :is(h1, h2)[tabindex="-1"]:focus { outline: none; }
 
 /* Phones: words at the foot of the screen, the scene above. The hero is the other way up. */
 .live .pane { grid-template-columns: 1fr; align-items: end; }
